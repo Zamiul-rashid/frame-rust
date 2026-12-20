@@ -5,15 +5,21 @@
 //! background MTA thread (`~750 ms` cadence, `<0.01%` CPU) and exposes lock-free change
 //! detection (`AtomicU64` revision) for Wallpaper Engine SceneScript and Web API listeners.
 
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(windows)]
 use std::sync::{Arc, Condvar, Mutex};
+#[cfg(windows)]
 use std::thread::{self, JoinHandle};
+#[cfg(windows)]
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+#[cfg(windows)]
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
 /// Playback state mapped to Wallpaper Engine's documented media event integers
@@ -72,12 +78,14 @@ impl MediaMetadataSnapshot {
     }
 }
 
+#[cfg(windows)]
 #[derive(Debug, Clone)]
 struct SharedMediaState {
     snapshot: MediaMetadataSnapshot,
     sampled_at: Instant,
 }
 
+#[cfg(windows)]
 impl Default for SharedMediaState {
     fn default() -> Self {
         Self {
@@ -87,10 +95,12 @@ impl Default for SharedMediaState {
     }
 }
 
+#[cfg(windows)]
 struct ComMtaGuard {
     should_uninit: bool,
 }
 
+#[cfg(windows)]
 impl ComMtaGuard {
     fn enter() -> Self {
         // SAFETY: Initializes COM in MTA mode on this dedicated background thread;
@@ -102,6 +112,7 @@ impl ComMtaGuard {
     }
 }
 
+#[cfg(windows)]
 impl Drop for ComMtaGuard {
     fn drop(&mut self) {
         if self.should_uninit {
@@ -111,6 +122,7 @@ impl Drop for ComMtaGuard {
     }
 }
 
+#[cfg(windows)]
 /// Background Windows SMTC monitor with lock-free revision-gated snapshots and timeline tracking.
 pub struct SmtcMediaMonitor {
     stop_flag: Arc<AtomicBool>,
@@ -121,6 +133,7 @@ pub struct SmtcMediaMonitor {
     thread: Option<JoinHandle<()>>,
 }
 
+#[cfg(windows)]
 impl SmtcMediaMonitor {
     /// Starts the low-overhead background SMTC polling thread.
     #[must_use]
@@ -206,12 +219,14 @@ impl SmtcMediaMonitor {
     }
 }
 
+#[cfg(windows)]
 impl Drop for SmtcMediaMonitor {
     fn drop(&mut self) {
         self.stop();
     }
 }
 
+#[cfg(windows)]
 fn extrapolate_position(base_pos: f64, duration: f64, elapsed_sec: f64) -> f64 {
     let pos = (base_pos + elapsed_sec.max(0.0)).max(0.0);
     if duration > 0.0 {
@@ -221,6 +236,7 @@ fn extrapolate_position(base_pos: f64, duration: f64, elapsed_sec: f64) -> f64 {
     }
 }
 
+#[cfg(windows)]
 fn smtc_worker_loop(
     stop_flag: &AtomicBool,
     wake: &(Mutex<()>, Condvar),
@@ -276,11 +292,13 @@ fn smtc_worker_loop(
     }
 }
 
+#[cfg(windows)]
 fn request_smtc_manager() -> Option<GlobalSystemMediaTransportControlsSessionManager> {
     let op = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().ok()?;
     op.join().ok()
 }
 
+#[cfg(windows)]
 fn read_playback_state(session: &GlobalSystemMediaTransportControlsSession) -> MediaPlaybackState {
     session
         .GetPlaybackInfo()
@@ -297,6 +315,7 @@ fn read_playback_state(session: &GlobalSystemMediaTransportControlsSession) -> M
         .unwrap_or(MediaPlaybackState::Stopped)
 }
 
+#[cfg(windows)]
 /// Selects the best active SMTC session: prefers an actively `Playing` session even if Windows'
 /// `GetCurrentSession()` currently points to a paused browser tab.
 fn select_active_session(
@@ -343,6 +362,7 @@ fn select_active_session(
     })
 }
 
+#[cfg(windows)]
 fn query_timeline_sec(
     session: &GlobalSystemMediaTransportControlsSession,
     state: MediaPlaybackState,
@@ -378,6 +398,7 @@ fn query_timeline_sec(
     (position_sec, duration_sec)
 }
 
+#[cfg(windows)]
 fn query_current_media(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
 ) -> MediaMetadataSnapshot {
@@ -421,6 +442,7 @@ fn query_current_media(
     snap
 }
 
+#[cfg(windows)]
 #[cfg(test)]
 mod tests {
     use super::*;
