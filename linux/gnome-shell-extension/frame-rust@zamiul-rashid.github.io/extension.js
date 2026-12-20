@@ -559,11 +559,15 @@ export default class FrameRustWallpaper extends Extension {
             const current = global.display.focus_window;
             if (!current || !this._isAdopted(current))
                 return GLib.SOURCE_REMOVE;
-            const time = global.get_current_time();
+            const time = global.display.get_current_time_roundtrip();
             const prev = this._prevFocus;
             try {
-                if (prev && prev.get_compositor_private())
-                    prev.activate(time);
+                // `focus()` only moves the keyboard focus: unlike `activate()` it never raises,
+                // unminimizes or switches workspaces. Give the focus back only to a window that is
+                // showing on the active workspace; otherwise (the last window was minimized or we
+                // changed to an empty workspace) leave nothing focused.
+                if (prev && prev.get_compositor_private() && this._canRestoreFocusTo(prev))
+                    prev.focus(time);
                 else
                     global.display.unset_input_focus(time);
             } catch (e) {
@@ -571,6 +575,11 @@ export default class FrameRustWallpaper extends Extension {
             }
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    _canRestoreFocusTo(w) {
+        return !w.minimized &&
+            w.located_on_workspace(global.workspace_manager.get_active_workspace());
     }
 
     // ---------------------------------------------------------------- monitors
@@ -586,7 +595,8 @@ export default class FrameRustWallpaper extends Extension {
     _installFallbackPatches() {
         const isWallpaperApp = app => {
             const windows = app.get_windows();
-            return windows.length > 0 && windows.every(w => w.get_wm_class() === APP_ID);
+            return windows.length > 0 &&
+                windows.every(w => w.get_wm_class() === APP_ID && this._isAdopted(w));
         };
         this._injections.overrideMethod(Shell.AppSystem.prototype, 'get_running',
             original => function (...args) {
