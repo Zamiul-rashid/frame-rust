@@ -1,25 +1,33 @@
 //! Asynchronous Raw Input (`RIDEV_INPUTSINK`) mouse tracking and monitor-local
 //! coordinate projection for wallpapers sitting behind desktop icons.
 
+#[cfg(windows)]
 use std::mem::size_of;
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{HWND, LPARAM, POINT};
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+#[cfg(windows)]
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
     RIDEV_INPUTSINK, RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos, RI_MOUSE_LEFT_BUTTON_DOWN,
     RI_MOUSE_LEFT_BUTTON_UP, WindowFromPoint,
 };
 
+#[cfg(windows)]
 use crate::error::{Result, win32_err};
 use crate::monitor::MonitorInfo;
 
 /// HID Generic Desktop Page (`0x01`).
+#[cfg(windows)]
 const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
 /// HID Generic Mouse Usage (`0x02`).
+#[cfg(windows)]
 const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
 
 /// Latest cursor position projected onto the matching monitor.
@@ -42,6 +50,7 @@ pub struct CursorSnapshot {
 ///
 /// Unlike `WH_MOUSE_LL`, Raw Input never blocks the system cursor thread and cannot be
 /// silently detached by Windows' `LowLevelHooksTimeout`.
+#[cfg(windows)]
 pub fn register_raw_mouse_input(observer_hwnd: HWND) -> Result<()> {
     let device = RAWINPUTDEVICE {
         usUsagePage: HID_USAGE_PAGE_GENERIC,
@@ -57,6 +66,7 @@ pub fn register_raw_mouse_input(observer_hwnd: HWND) -> Result<()> {
 
 /// Reads the current virtual cursor coordinates and projects them onto `monitors`,
 /// updating `slot` in place to avoid allocating a `String` when the cursor stays on the same monitor.
+#[cfg(windows)]
 pub fn sample_cursor_snapshot_into(slot: &mut Option<CursorSnapshot>, monitors: &[MonitorInfo]) {
     let mut pt = POINT::default();
     // SAFETY: `pt` is valid writable memory for `GetCursorPos`.
@@ -101,6 +111,7 @@ pub fn sample_cursor_snapshot_into(slot: &mut Option<CursorSnapshot>, monitors: 
 
 /// Reads the current virtual cursor coordinates and projects them onto `monitors`.
 #[must_use]
+#[cfg(windows)]
 pub fn sample_cursor_snapshot(monitors: &[MonitorInfo]) -> Option<CursorSnapshot> {
     let mut out = None;
     sample_cursor_snapshot_into(&mut out, monitors);
@@ -140,6 +151,7 @@ pub fn project_cursor_to_monitors(
 /// Returns `(is_currently_down, pressed_since_last_poll)` so fast taps between wallpaper render
 /// ticks are never missed.
 #[must_use]
+#[cfg(windows)]
 pub fn poll_left_mouse_button() -> (bool, bool) {
     // SAFETY: `GetAsyncKeyState` is a pure read-only Win32 key-state query taking a virtual-key code.
     let state = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) };
@@ -152,6 +164,7 @@ pub fn poll_left_mouse_button() -> (bool, bool) {
 ///
 /// Returns `(left_down, left_up)` without allocating or blocking the Win32 input queue.
 #[must_use]
+#[cfg(windows)]
 pub fn decode_raw_mouse_buttons(lparam: LPARAM) -> (bool, bool) {
     let mut raw = RAWINPUT::default();
     let mut size = size_of::<RAWINPUT>() as u32;
@@ -178,6 +191,7 @@ pub fn decode_raw_mouse_buttons(lparam: LPARAM) -> (bool, bool) {
     (left_down, left_up)
 }
 
+#[cfg(windows)]
 #[inline]
 fn utf16_eq_ascii(units: &[u16], ascii: &str) -> bool {
     let bytes = ascii.as_bytes();
@@ -188,6 +202,7 @@ fn utf16_eq_ascii(units: &[u16], ascii: &str) -> bool {
             .all(|(&u, &b)| u == u16::from(b))
 }
 
+#[cfg(windows)]
 #[inline]
 fn utf16_starts_with_ascii(units: &[u16], ascii: &str) -> bool {
     let bytes = ascii.as_bytes();
@@ -198,6 +213,7 @@ fn utf16_starts_with_ascii(units: &[u16], ascii: &str) -> bool {
             .all(|(&u, &b)| u == u16::from(b))
 }
 
+#[cfg(windows)]
 fn hwnd_is_desktop_class(hwnd: HWND) -> bool {
     let mut buf = [0u16; 128];
     // SAFETY: `buf` is valid writable UTF-16 memory for `GetClassNameW`.
@@ -225,6 +241,7 @@ fn is_desktop_class(cls: &str) -> bool {
     ) || cls.starts_with("FrameRustWallpaperWindow")
 }
 
+#[cfg(windows)]
 fn is_point_over_desktop(pt: POINT) -> bool {
     // SAFETY: `WindowFromPoint` returns the window under `pt` (or null).
     let hwnd = unsafe { WindowFromPoint(pt) };

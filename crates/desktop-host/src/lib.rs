@@ -1,46 +1,191 @@
 //! Windows desktop wallpaper window hosting (Progman/WorkerW embedding,
 //! multi-monitor lifecycle, DPI handling, fullscreen/battery pause, and input forwarding).
 
+#[cfg(windows)]
 pub mod app_embed;
+#[cfg(windows)]
 pub mod embed;
 pub mod error;
+#[cfg(windows)]
 pub mod host;
 pub mod input;
 pub mod monitor;
 pub mod pause;
+#[cfg(windows)]
 pub mod raii;
+#[cfg(windows)]
 pub mod tray;
+#[cfg(windows)]
 pub mod window;
 
-pub use app_embed::{AppWallpaperConfig, EmbeddedAppWallpaper, reparent_window_into_host};
+#[cfg(windows)]
+pub use app_embed::{EmbeddedAppWallpaper, reparent_window_into_host};
+#[cfg(windows)]
 pub use embed::{
-    DesktopEmbedTarget, DesktopHierarchySnapshot, EmbeddingMode, SurfaceCompositionHint,
-    attach_window_to_desktop, inspect_desktop_hierarchy, list_top_level_shell_windows,
-    probe_and_prepare_desktop, refresh_desktop_surface,
+    DesktopEmbedTarget, DesktopHierarchySnapshot, EmbeddingMode, attach_window_to_desktop,
+    inspect_desktop_hierarchy, list_top_level_shell_windows, probe_and_prepare_desktop,
+    refresh_desktop_surface,
 };
 pub use error::{DesktopHostError, Result};
-pub use host::{DesktopHost, DesktopHostConfig, HostFrameEvents};
-pub use input::{
-    CursorSnapshot, poll_left_mouse_button, project_cursor_to_monitors, register_raw_mouse_input,
-    sample_cursor_snapshot,
-};
+#[cfg(windows)]
+pub use host::DesktopHost;
+pub use input::{CursorSnapshot, project_cursor_to_monitors};
+#[cfg(windows)]
+pub use input::{poll_left_mouse_button, register_raw_mouse_input, sample_cursor_snapshot};
+pub use monitor::{DEFAULT_DPI, MonitorInfo, MonitorTopologyDiff, PixelRect};
+#[cfg(windows)]
 pub use monitor::{
-    DEFAULT_DPI, MonitorInfo, MonitorTopologyDiff, PixelRect, enable_per_monitor_dpi_awareness,
-    enumerate_monitors, map_screen_rect_to_parent,
+    enable_per_monitor_dpi_awareness, enumerate_monitors, map_screen_rect_to_parent,
 };
 pub use pause::{
     AppPauseRule, AppRuleBehavior, FullscreenPauseScope, PausePolicy, PauseReason, PauseSignals,
-    evaluate_app_rule_mute, evaluate_pause_states, query_battery_saver_active,
-    query_on_battery_power, sample_live_pause_signals,
+    evaluate_app_rule_mute, evaluate_pause_states,
 };
-pub use tray::{SystemTrayIcon, TrayCommand};
-pub use window::{EmbeddedWindowInspection, Synthetic24h2Host, WallpaperWindow};
+#[cfg(windows)]
+pub use pause::{query_battery_saver_active, query_on_battery_power, sample_live_pause_signals};
+#[cfg(windows)]
+pub use tray::SystemTrayIcon;
+#[cfg(windows)]
+pub use window::{Synthetic24h2Host, WallpaperWindow};
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// High-level events produced by [`DesktopHost::poll_events`].
+#[derive(Debug, Default)]
+pub struct HostFrameEvents {
+    /// Monitor topology diff (if displays were added, resized, DPI-changed, or removed).
+    pub topology_diff: MonitorTopologyDiff,
+    /// `true` if `explorer.exe` restarted and all wallpaper windows were re-embedded.
+    pub explorer_reattached: bool,
+    /// Latest cursor snapshot if the cursor moved or changed monitor.
+    pub cursor: Option<CursorSnapshot>,
+    /// Current per-monitor pause reasons keyed by monitor device name.
+    pub pause_states: Arc<HashMap<String, PauseReason>>,
+    /// `true` if a user-defined per-app rule requests muting audio while the current foreground
+    /// application is active.
+    pub app_rule_mute: bool,
+    /// `true` if `WM_QUIT` was received.
+    pub quit_requested: bool,
+}
+
+impl HostFrameEvents {
+    /// Returns `true` if every monitor in `pause_states` is currently paused.
+    #[must_use]
+    pub fn all_monitors_paused(&self) -> bool {
+        !self.pause_states.is_empty() && self.pause_states.values().all(|r| r.is_paused())
+    }
+}
+
+/// Configuration for [`DesktopHost`].
+#[derive(Debug, Clone)]
+pub struct DesktopHostConfig {
+    /// Composition style applied to child wallpaper windows on Windows 11 24H2.
+    pub composition_hint: SurfaceCompositionHint,
+    /// Fullscreen / battery saver / lock-screen pause policy.
+    pub pause_policy: PausePolicy,
+    /// Enable background Raw Input cursor tracking (`RIDEV_INPUTSINK`).
+    pub enable_raw_mouse_input: bool,
+    /// Use a synthetic 24H2 host window instead of live Explorer `Progman` (for tests/sandboxes).
+    pub synthetic_host: bool,
+    /// Optional Windows display device name (e.g. `\\.\DISPLAY1`) to bind only one monitor
+    /// when running independent per-monitor wallpaper workers.
+    pub target_monitor: Option<String>,
+    /// Keep newly created embedded windows hidden until [`DesktopHost::reveal_windows`] is called
+    /// after frame 1 presents, eliminating empty desktop flashes during wallpaper transitions.
+    pub start_hidden: bool,
+    /// Stretch a single virtual-desktop-spanning wallpaper window across all connected displays.
+    pub span_all_monitors: bool,
+}
+
+impl Default for DesktopHostConfig {
+    fn default() -> Self {
+        Self {
+            composition_hint: SurfaceCompositionHint::DirectCompositionChild,
+            pause_policy: PausePolicy::default(),
+            enable_raw_mouse_input: true,
+            synthetic_host: false,
+            target_monitor: None,
+            start_hidden: false,
+            span_all_monitors: false,
+        }
+    }
+}
+
+/// Presentation surface hint controlling extended styles when embedding a child HWND.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceCompositionHint {
+    /// Classic GDI or `DxgiFromHwnd` swapchain; adds `WS_EX_LAYERED` + opaque alpha on 24H2.
+    LayeredChild,
+    /// DirectComposition (`wgpu` `DxgiFromVisual` / `CreateSwapChainForComposition`);
+    /// uses `WS_EX_NOREDIRECTIONBITMAP` (or `WS_EX_LAYERED` fallback if requested).
+    DirectCompositionChild,
+}
+
+/// User action triggered from the Windows system tray icon menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayCommand {
+    /// User clicked "Open frame-rust" or double-clicked the tray icon in UI mode.
+    OpenUi,
+    /// User clicked "Next Wallpaper" in UI mode.
+    NextWallpaper,
+    /// User clicked "Pause Wallpaper" / "Resume Wallpaper".
+    TogglePause,
+    /// User clicked "Mute Audio" / "Unmute Audio".
+    ToggleMute,
+    /// User clicked "Reload Wallpaper".
+    Reload,
+    /// User clicked "Exit frame-rust".
+    Exit,
+}
+
+/// Live Win32 verification state of an embedded `WallpaperWindow`.
+#[derive(Debug, Clone)]
+pub struct EmbeddedWindowInspection {
+    /// Window handle.
+    pub hwnd: isize,
+    /// Reported parent HWND (`Progman` or `WorkerW`).
+    pub parent: Option<isize>,
+    /// Sibling window immediately in front in Z-order (expected: `SHELLDLL_DefView` on 24H2).
+    pub prev_in_z_order: Option<isize>,
+    /// Actual screen bounds reported by `GetWindowRect`.
+    pub screen_rect: Option<PixelRect>,
+}
+
+/// Configuration for launching and embedding an Application wallpaper executable.
+#[derive(Debug, Clone)]
+pub struct AppWallpaperConfig {
+    /// Path to the executable (`.exe`).
+    pub executable: PathBuf,
+    /// Optional working directory (defaults to executable's parent directory).
+    pub working_dir: Option<PathBuf>,
+    /// Optional command-line arguments passed to the application.
+    pub args: Vec<String>,
+    /// Maximum time to wait for the child process to create a visible top-level window.
+    pub window_discover_timeout: Duration,
+}
+
+impl AppWallpaperConfig {
+    /// Creates a config targeting `executable` with a 5-second window discovery timeout.
+    #[must_use]
+    pub fn new(executable: PathBuf) -> Self {
+        Self {
+            working_dir: executable.parent().map(Path::to_path_buf),
+            executable,
+            args: Vec::new(),
+            window_discover_timeout: Duration::from_secs(5),
+        }
+    }
+}
 
 /// Hints Windows to trim unused load-time heap pages from this process's working set
 /// (via `SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0)`).
 ///
 /// Safe to call once after heavy one-time scene loading (`.pkg` parsing, image decoding,
 /// shader compilation) has dropped its temporary buffers.
+#[cfg(windows)]
 pub fn trim_process_working_set() {
     use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
     // SAFETY: `GetCurrentProcess()` returns a pseudo-handle valid for the calling process,
@@ -54,6 +199,7 @@ pub fn trim_process_working_set() {
 /// Drops the calling worker process to `BELOW_NORMAL_PRIORITY_CLASS` once initial heavy
 /// asset/shader loading has finished, so steady-state wallpaper rendering yields gracefully
 /// to foreground games and `frame-ui` while initial switches still run at full CPU speed.
+#[cfg(windows)]
 pub fn lower_process_priority_below_normal() {
     use windows::Win32::System::Threading::{
         BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
@@ -64,6 +210,7 @@ pub fn lower_process_priority_below_normal() {
     }
 }
 
+#[cfg(windows)]
 fn collect_descendant_pids(root_pid: u32) -> Vec<u32> {
     use std::mem::size_of;
     use windows::Win32::Foundation::CloseHandle;
@@ -115,6 +262,7 @@ fn collect_descendant_pids(root_pid: u32) -> Vec<u32> {
 
 /// Trims unused working-set pages for the calling process **and** all descendant child processes
 /// (such as WebView2's `msedgewebview2.exe` browser, renderer, and GPU sub-processes).
+#[cfg(windows)]
 pub fn trim_process_tree_working_sets() {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
@@ -140,6 +288,7 @@ pub fn trim_process_tree_working_sets() {
 
 /// Trims unused working-set pages for the calling process and any direct `msedgewebview2.exe`
 /// child sub-tree (without touching sibling non-WebView2 children such as `frame-tools.exe`).
+#[cfg(windows)]
 pub fn trim_webview_children_working_sets() {
     use std::mem::size_of;
     use windows::Win32::Foundation::CloseHandle;
@@ -221,6 +370,7 @@ pub fn trim_webview_children_working_sets() {
 
 /// Drops the calling process and all descendant child processes (e.g. `msedgewebview2.exe`)
 /// to `BELOW_NORMAL_PRIORITY_CLASS` so background web wallpapers yield CPU to foreground apps.
+#[cfg(windows)]
 pub fn lower_process_tree_priority_below_normal() {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
@@ -248,6 +398,7 @@ pub fn lower_process_tree_priority_below_normal() {
 /// Signals an existing named Win32 event (used by background wallpaper workers to notify
 /// `WallpaperSupervisor` that frame 1 has presented so any retiring worker can exit with
 /// zero blank-desktop gap).
+#[cfg(windows)]
 pub fn signal_named_event(name: &str) {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
