@@ -945,23 +945,71 @@ fn load_font_bytes(assets: &SceneAssetSource, font_path: Option<&str>) -> Result
             return Ok(bytes);
         }
         if let Some(file_name) = Path::new(rel).file_name() {
-            let win_candidate = Path::new(r"C:\Windows\Fonts").join(file_name);
+            let win_candidate = system_font_dir().join(file_name);
             if let Ok(bytes) = std::fs::read(&win_candidate) {
                 return Ok(bytes);
             }
         }
     }
-    for fallback in [
-        r"C:\Windows\Fonts\segoeui.ttf",
-        r"C:\Windows\Fonts\arial.ttf",
-        r"C:\Windows\Fonts\consola.ttf",
-    ] {
+    for fallback in system_fallback_fonts() {
         if let Ok(bytes) = std::fs::read(fallback) {
             return Ok(bytes);
         }
     }
     Err(format!(
-        "could not locate requested font `{}` or Windows system fallback font",
+        "could not locate requested font `{}` or system fallback font",
         font_path.unwrap_or("<default>")
     ))
+}
+
+/// Returns the Windows system font directory (`C:\Windows\Fonts`) searched for a requested font file name.
+#[cfg(windows)]
+fn system_font_dir() -> &'static Path {
+    Path::new(r"C:\Windows\Fonts")
+}
+
+/// Returns the fallback fonts tried in order when no requested font is found
+/// (`segoeui.ttf`, `arial.ttf`, `consola.ttf`).
+#[cfg(windows)]
+fn system_fallback_fonts() -> &'static [&'static str] {
+    &[
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        r"C:\Windows\Fonts\consola.ttf",
+    ]
+}
+
+/// Returns the Linux system font directory (`/usr/share/fonts/truetype`) searched for a requested font file name.
+#[cfg(not(windows))]
+fn system_font_dir() -> &'static Path {
+    Path::new("/usr/share/fonts/truetype")
+}
+
+/// Returns the fallback fonts tried in order when no requested font is found
+/// (DejaVu Sans, Liberation Sans Regular, Noto Sans Regular).
+#[cfg(not(windows))]
+fn system_fallback_fonts() -> &'static [&'static str] {
+    &[
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    ]
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_fallback_fonts_are_absolute_ttf_paths() {
+        for font in system_fallback_fonts() {
+            assert!(Path::new(font).is_absolute(), "{font} is not absolute");
+            assert!(
+                Path::new(font)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("ttf")),
+                "{font} does not end with .ttf"
+            );
+        }
+    }
 }
