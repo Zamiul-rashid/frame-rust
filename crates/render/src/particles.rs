@@ -2218,6 +2218,7 @@ impl ParticleLayer {
                         let grav = op.get_vec3("gravity").unwrap_or([0.0; 3]);
                         let drag = op.get_f32("drag").unwrap_or(0.0).max(0.0);
                         let damp = (1.0 - drag * dt).clamp(0.0, 1.0);
+                        #[allow(clippy::needless_range_loop)]
                         for i in 0..3 {
                             p.vel[i] = (p.vel[i] + grav[i] * dt) * damp;
                             p.pos[i] += p.vel[i] * dt;
