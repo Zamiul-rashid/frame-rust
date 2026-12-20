@@ -126,9 +126,13 @@ pub struct VideoPlaybackStats {
 }
 
 /// One hardware-accelerated `libmpv` video player attached to a monitor's embedded `HWND`.
+///
+/// On Linux the player draws from its own thread into the Wayland window it was attached to
+/// (`VideoPlayer::attach_to_window`): that window must outlive the player, so always drop the
+/// player before the window or the desktop host. Dropping the player joins its render thread.
 pub struct VideoPlayer {
-    // Linux only: declared before `handle` so the render thread (and with it the mpv render
-    // context) is torn down before the mpv core is destroyed.
+    // Linux only: declared before `handle` so that dropping it (which stops and joins the render
+    // thread, freeing the mpv render context) happens before the mpv core is destroyed.
     #[cfg(target_os = "linux")]
     render: Option<crate::linux::RenderThread>,
     handle: MpvHandle,
@@ -146,8 +150,10 @@ impl VideoPlayer {
     /// mpv follows the window). On Linux, Wayland handles select the libmpv render API on EGL:
     /// a render thread draws into the window's `wl_surface`.
     ///
-    /// The window must outlive the player: drop the player first (the surface it draws into is
-    /// owned by the window).
+    /// **Window lifetime (a documented contract, not enforced by the type system):** on Linux the
+    /// player keeps raw pointers to the window's `wl_surface` and `wl_display` in its render
+    /// thread, so the window (and the connection it belongs to) must outlive the player. Drop
+    /// the player first; dropping it stops and joins the render thread.
     ///
     /// # Errors
     ///
@@ -179,8 +185,10 @@ impl VideoPlayer {
         }
         #[cfg(target_os = "linux")]
         {
-            // SAFETY: The documented contract of this function requires `window` to outlive the
-            // player; the render thread is stopped (or the mpv core leaked) in `Drop`.
+            // SAFETY: The documented contract of this function requires `window` (and its
+            // connection) to outlive the player. Dropping the player joins its render thread
+            // before the mpv core is destroyed (field order), so nothing touches the window's
+            // surface after the player is gone.
             let (handle, render) =
                 unsafe { crate::linux::attach(lib, window, width, height, &config) }?;
             Ok(Self {
@@ -400,19 +408,6 @@ impl VideoPlayer {
     #[must_use]
     pub const fn backend(&self) -> MpvRenderBackend {
         self.backend
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for VideoPlayer {
-    /// Stops the render thread before the mpv core is destroyed. If the thread cannot be stopped
-    /// (stuck in a swap), the core is leaked instead of destroyed under a live render context.
-    fn drop(&mut self) {
-        if let Some(mut render) = self.render.take()
-            && !render.shutdown(std::time::Duration::from_secs(3))
-        {
-            self.handle.leak_native_handle();
-        }
     }
 }
 

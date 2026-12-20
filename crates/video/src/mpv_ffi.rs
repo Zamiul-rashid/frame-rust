@@ -443,15 +443,6 @@ impl MpvHandle {
         self.raw
     }
 
-    /// Forgets the native handle so dropping `self` no longer calls `mpv_terminate_destroy`.
-    ///
-    /// Used only when a render thread could not be stopped: destroying the core under a live
-    /// render context is worse than leaking it.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn leak_native_handle(&mut self) {
-        self.raw = std::ptr::null_mut();
-    }
-
     /// Calls `mpv_initialize` after all pre-init options (like `wid`, `vo`, `hwdec`) are set.
     pub fn initialize(&self) -> Result<()> {
         // SAFETY: `self.raw` is a valid live `mpv_handle`.

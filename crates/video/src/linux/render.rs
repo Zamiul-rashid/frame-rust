@@ -19,6 +19,9 @@ use crate::mpv_ffi::{
     RENDER_API_TYPE_OPENGL, RawMpvHandle, RawRenderContext, RenderApi, render_param,
 };
 
+/// After this long without the render thread stopping, a warning is logged (the wait continues).
+const SHUTDOWN_WARN_AFTER: Duration = Duration::from_secs(3);
+
 /// How long [`RenderThread::start`] waits for EGL and the render context to come up.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -245,9 +248,9 @@ impl RenderThread {
     ///
     /// # Safety
     ///
-    /// `mpv` must be an initialized `mpv_handle*` that stays alive until [`Self::shutdown`]
-    /// returned `true`; `wl_display` / `wl_surface` must be valid pointers of one Wayland
-    /// connection that stay valid until then.
+    /// `mpv` must be an initialized `mpv_handle*` that stays alive until the returned value has
+    /// been dropped (dropping joins the thread, so it never outlives that drop); `wl_display` /
+    /// `wl_surface` must be valid pointers of one Wayland connection that stay valid until then.
     pub(crate) unsafe fn start(
         lib: &Arc<MpvLibrary>,
         mpv: *mut RawMpvHandle,
@@ -274,22 +277,18 @@ impl RenderThread {
             .name("frame-video-render".to_owned())
             .spawn(move || render_main(input, thread_shared, ready_tx))
             .map_err(|err| VideoError::Render(format!("cannot spawn the render thread: {err}")))?;
-        let mut this = Self {
+        // From here on, dropping `this` (also on the error paths below) stops and joins the thread
+        // before the caller can destroy the mpv core or the window.
+        let this = Self {
             shared,
             worker: Some(worker),
         };
         match ready_rx.recv_timeout(START_TIMEOUT) {
             Ok(Ok(())) => Ok(this),
-            Ok(Err(err)) => {
-                this.shutdown(Duration::from_secs(2));
-                Err(err)
-            }
-            Err(_) => {
-                this.shutdown(Duration::from_secs(2));
-                Err(VideoError::Render(
-                    "the render thread did not start in time".into(),
-                ))
-            }
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err(VideoError::Render(
+                "the render thread did not start in time".into(),
+            )),
         }
     }
 
@@ -299,28 +298,36 @@ impl RenderThread {
             .post(|signal| signal.resize = Some((width, height)));
     }
 
-    /// Stops the thread and waits up to `timeout` for it to finish (render context freed, EGL
-    /// torn down). Returns `false` when it did not finish; the thread is then left detached.
+    /// Stops the thread and waits for it to finish (render context freed, EGL torn down).
     ///
-    /// The thread can be stuck in `eglSwapBuffers` if the compositor stops sending frame
-    /// callbacks; callers must not destroy the mpv core in that case.
-    pub(crate) fn shutdown(&mut self, timeout: Duration) -> bool {
+    /// The wait is unbounded on purpose: a thread that outlived this call could still touch the
+    /// window's surface or the mpv core after the caller destroyed them. A warning is logged
+    /// when the thread takes longer than [`SHUTDOWN_WARN_AFTER`] (for example a hung driver).
+    /// Idempotent.
+    fn stop_and_join(&mut self) {
         let Some(worker) = self.worker.take() else {
-            return true;
+            return;
         };
         self.shared.post(|signal| signal.stop = true);
-        let deadline = Instant::now() + timeout;
+        let started = Instant::now();
+        let mut warned = false;
         while !worker.is_finished() {
-            if Instant::now() >= deadline {
-                tracing::error!("the video render thread did not stop in time; leaking it");
-                return false;
+            if !warned && started.elapsed() >= SHUTDOWN_WARN_AFTER {
+                warned = true;
+                tracing::warn!("the video render thread is slow to stop; still waiting");
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         if worker.join().is_err() {
             tracing::warn!("the video render thread panicked");
         }
-        true
+    }
+}
+
+impl Drop for RenderThread {
+    /// Stops and joins the render thread (see [`Self::stop_and_join`]).
+    fn drop(&mut self) {
+        self.stop_and_join();
     }
 }
 
