@@ -7,6 +7,7 @@
 
 use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use khronos_egl as egl;
 use libloading::Library;
@@ -63,16 +64,88 @@ impl WaylandEglLib {
     }
 }
 
+/// The `EGLDisplay` of one `wl_display`, shared by every [`EglWindow`] on that connection.
+///
+/// EGL hands out one display handle per native display, and `eglTerminate` invalidates it for
+/// everyone, so it is reference counted: the last window to go away terminates it.
+struct SharedDisplay {
+    egl: egl::DynamicInstance<egl::EGL1_5>,
+    display: egl::Display,
+    /// The `wl_display` pointer this display was created for (the registry key).
+    key: usize,
+}
+
+// SAFETY: EGL entry points and `EGLDisplay` handles are process-global and thread-safe per the
+// EGL specification; the dynamically loaded function table is immutable.
+unsafe impl Send for SharedDisplay {}
+// SAFETY: See above; all access goes through thread-safe EGL calls.
+unsafe impl Sync for SharedDisplay {}
+
+/// Live shared displays by `wl_display` pointer. The mutex also serializes creation against the
+/// final `eglTerminate`, so a display is never terminated under a new user.
+static DISPLAYS: Mutex<Vec<(usize, Weak<SharedDisplay>)>> = Mutex::new(Vec::new());
+
+impl SharedDisplay {
+    /// Returns the shared display for `wl_display`, creating and initializing it if needed.
+    ///
+    /// # Safety
+    ///
+    /// `wl_display` must be a live `wl_display*`.
+    unsafe fn acquire(wl_display: *mut c_void) -> Result<Arc<Self>> {
+        let key = wl_display as usize;
+        let mut registry = DISPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
+        registry.retain(|(_, weak)| weak.strong_count() > 0);
+        if let Some(shared) = registry
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, weak)| weak.upgrade())
+        {
+            return Ok(shared);
+        }
+        let render_err =
+            |what: &str, err: &dyn std::fmt::Display| VideoError::Render(format!("{what}: {err}"));
+        // SAFETY: Loads the system libEGL; the instance is stored in the returned value.
+        let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
+            .map_err(|e| render_err("libEGL could not be loaded", &e))?;
+        // SAFETY: Caller guarantees `wl_display` is a live `wl_display*`.
+        let display = unsafe {
+            egl.get_platform_display(EGL_PLATFORM_WAYLAND_KHR, wl_display, &[egl::ATTRIB_NONE])
+        }
+        .map_err(|e| render_err("eglGetPlatformDisplay(wayland)", &e))?;
+        egl.initialize(display)
+            .map_err(|e| render_err("eglInitialize", &e))?;
+        let shared = Arc::new(Self { egl, display, key });
+        registry.push((key, Arc::downgrade(&shared)));
+        Ok(shared)
+    }
+}
+
+impl Drop for SharedDisplay {
+    fn drop(&mut self) {
+        let mut registry = DISPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
+        // A new user may have registered the same display while this drop waited for the lock:
+        // then the display must stay initialized.
+        if registry
+            .iter()
+            .any(|(k, weak)| *k == self.key && weak.strong_count() > 0)
+        {
+            return;
+        }
+        registry.retain(|(k, _)| *k != self.key);
+        let _ = self.egl.terminate(self.display);
+    }
+}
+
 /// An EGL window surface plus OpenGL context on a Wayland `wl_surface`.
 ///
 /// Not `Send`: it must stay on the thread that creates and uses it.
 pub(crate) struct EglWindow {
-    egl: egl::DynamicInstance<egl::EGL1_5>,
-    display: egl::Display,
     context: egl::Context,
     surface: egl::Surface,
     wl_window: NonNull<c_void>,
     wl_egl: WaylandEglLib,
+    // Last field: dropped after the explicit teardown in `Drop::drop`.
+    shared: Arc<SharedDisplay>,
 }
 
 impl EglWindow {
@@ -90,16 +163,10 @@ impl EglWindow {
     ) -> Result<Self> {
         let render_err =
             |what: &str, err: &dyn std::fmt::Display| VideoError::Render(format!("{what}: {err}"));
-        // SAFETY: Loads the system libEGL; the instance is stored in the returned value.
-        let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
-            .map_err(|e| render_err("libEGL could not be loaded", &e))?;
         // SAFETY: Caller guarantees `wl_display` is a live `wl_display*`.
-        let display = unsafe {
-            egl.get_platform_display(EGL_PLATFORM_WAYLAND_KHR, wl_display, &[egl::ATTRIB_NONE])
-        }
-        .map_err(|e| render_err("eglGetPlatformDisplay(wayland)", &e))?;
-        egl.initialize(display)
-            .map_err(|e| render_err("eglInitialize", &e))?;
+        let shared = unsafe { SharedDisplay::acquire(wl_display) }?;
+        let egl = &shared.egl;
+        let display = shared.display;
         egl.bind_api(egl::OPENGL_API)
             .map_err(|e| render_err("eglBindAPI(OpenGL)", &e))?;
         let config = egl
@@ -146,12 +213,11 @@ impl EglWindow {
             render_err("eglCreatePlatformWindowSurface", &e)
         })?;
         Ok(Self {
-            egl,
-            display,
             context,
             surface,
             wl_window,
             wl_egl,
+            shared,
         })
     }
 
@@ -162,15 +228,16 @@ impl EglWindow {
     /// the swap would block the render thread and make shutdown hang. mpv already schedules a
     /// frame only when one is due, so an unthrottled swap costs one commit per video frame.
     pub(crate) fn make_current(&self) -> Result<()> {
-        self.egl
+        self.shared
+            .egl
             .make_current(
-                self.display,
+                self.shared.display,
                 Some(self.surface),
                 Some(self.surface),
                 Some(self.context),
             )
             .map_err(|e| VideoError::Render(format!("eglMakeCurrent: {e}")))?;
-        if let Err(err) = self.egl.swap_interval(self.display, 0) {
+        if let Err(err) = self.shared.egl.swap_interval(self.shared.display, 0) {
             tracing::warn!(error = %err, "eglSwapInterval(0) failed; swaps may block while hidden");
         }
         Ok(())
@@ -178,8 +245,9 @@ impl EglWindow {
 
     /// Presents the back buffer (does not wait for the compositor with swap interval 0).
     pub(crate) fn swap(&self) -> Result<()> {
-        self.egl
-            .swap_buffers(self.display, self.surface)
+        self.shared
+            .egl
+            .swap_buffers(self.shared.display, self.surface)
             .map_err(|e| VideoError::Render(format!("eglSwapBuffers: {e}")))
     }
 
@@ -199,7 +267,8 @@ impl EglWindow {
 
     /// Resolves an OpenGL function through `eglGetProcAddress`; null when unknown.
     pub(crate) fn proc_address(&self, name: &str) -> *mut c_void {
-        self.egl
+        self.shared
+            .egl
             .get_proc_address(name)
             .map_or(std::ptr::null_mut(), |f| f as *mut c_void)
     }
@@ -207,11 +276,13 @@ impl EglWindow {
 
 impl Drop for EglWindow {
     fn drop(&mut self) {
-        let _ = self.egl.make_current(self.display, None, None, None);
-        let _ = self.egl.destroy_surface(self.display, self.surface);
-        let _ = self.egl.destroy_context(self.display, self.context);
+        let egl = &self.shared.egl;
+        let display = self.shared.display;
+        let _ = egl.make_current(display, None, None, None);
+        let _ = egl.destroy_surface(display, self.surface);
+        let _ = egl.destroy_context(display, self.context);
         // SAFETY: The EGL surface is gone, so nothing references the `wl_egl_window` anymore.
         unsafe { (self.wl_egl.destroy)(self.wl_window.as_ptr()) };
-        let _ = self.egl.terminate(self.display);
+        // The display itself is terminated by `SharedDisplay::drop` when the last window is gone.
     }
 }
