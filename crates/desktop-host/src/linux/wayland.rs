@@ -35,6 +35,8 @@ pub(crate) struct WaylandState {
     pub(crate) viewporter: Option<WpViewporter>,
     /// Whether the compositor advertises `zwlr_layer_shell_v1`.
     has_layer_shell: bool,
+    /// Set whenever an output appeared, changed or vanished; cleared by the host.
+    outputs_dirty: bool,
     /// Per-window shared state keyed by `wl_surface` id; entries die with their window.
     windows: HashMap<ObjectId, Weak<WindowShared>>,
 }
@@ -46,12 +48,13 @@ impl WaylandState {
     }
 
     /// Returns `true` when the compositor advertises `zwlr_layer_shell_v1` (backend selection).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by backend selection in the host")
-    )]
     pub(crate) fn has_layer_shell(&self) -> bool {
         self.has_layer_shell
+    }
+
+    /// Returns whether any output changed since the last call, and clears the flag.
+    pub(crate) fn take_outputs_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.outputs_dirty)
     }
 
     /// Registers a window's shared state so surface-keyed events can find it.
@@ -102,6 +105,7 @@ pub(crate) fn connect() -> Result<(Connection, EventQueue<WaylandState>, Wayland
         fractional_scale_manager,
         viewporter,
         has_layer_shell,
+        outputs_dirty: false,
         windows: HashMap::new(),
     };
     for _ in 0..2 {
@@ -123,6 +127,7 @@ impl OutputHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _output: wl_output::WlOutput,
     ) {
+        self.outputs_dirty = true;
     }
 
     fn update_output(
@@ -131,6 +136,7 @@ impl OutputHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _output: wl_output::WlOutput,
     ) {
+        self.outputs_dirty = true;
     }
 
     fn output_destroyed(
@@ -139,6 +145,7 @@ impl OutputHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _output: wl_output::WlOutput,
     ) {
+        self.outputs_dirty = true;
     }
 }
 

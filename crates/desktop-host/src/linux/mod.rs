@@ -1,33 +1,28 @@
-//! Linux placeholders for the Windows desktop host public API.
+//! Linux desktop host: the Wayland counterpart of the Windows `DesktopHost` public API.
 //!
-//! Slice 1 ships no Linux wallpaper backend (the GNOME Shell extension and `wlr-layer-shell`
-//! paths arrive with the Wayland slices), so every Windows-semantic type here is **uninhabited**
-//! (a private `std::convert::Infallible` field) and its constructor returns
-//! [`DesktopHostError::Unsupported`]. Method bodies are `match self.never {}`: no fake values
-//! exist, and the real Linux `DesktopHost` replaces these types later. `WallpaperWindow` is already real
-//! (see `window.rs`) but is only created by the host.
-//! Free functions return a neutral value or `Unsupported`; `enumerate_monitors` is real and reads
-//! the compositor's `wl_output` list.
+//! [`DesktopHost`], [`WallpaperWindow`], [`DesktopEmbedTarget`] and [`enumerate_monitors`] are
+//! real (see `host.rs`, `window.rs`, `monitor.rs`). Windows-only pieces that have no Linux
+//! meaning (the system tray, application wallpapers, the synthetic 24H2 host) remain
+//! **uninhabited** placeholders in `unsupported.rs`: a private `std::convert::Infallible` field,
+//! a constructor returning [`DesktopHostError::Unsupported`], and `match self.never {}` bodies.
+//! Free functions return a neutral value or `Unsupported`.
 
 mod backend;
 mod gnome;
+mod host;
 mod monitor;
 mod unsupported;
 mod wayland;
 mod window;
 
-use std::collections::HashMap;
-use std::convert::Infallible;
 use std::ffi::c_void;
+use std::fmt;
 
-use crate::{
-    CursorSnapshot, DesktopHostConfig, DesktopHostError, HostFrameEvents, PauseReason, Result,
-};
+use crate::{DesktopHostError, Result};
 
+pub use host::DesktopHost;
 pub use monitor::enumerate_monitors;
-pub use unsupported::{
-    DesktopHierarchySnapshot, EmbeddedAppWallpaper, Synthetic24h2Host, SystemTrayIcon,
-};
+pub use unsupported::{EmbeddedAppWallpaper, Synthetic24h2Host, SystemTrayIcon};
 pub use window::WallpaperWindow;
 
 /// Embedding strategy a Linux desktop host can use to place wallpaper windows behind the shell.
@@ -46,9 +41,7 @@ pub enum EmbeddingMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeWindowHandle(pub *mut c_void);
 
-/// Resolved target where wallpaper windows would be placed on Linux.
-///
-/// Only the uninhabited placeholder types can produce a value, so none exists at runtime in slice 1.
+/// Resolved target where wallpaper windows are placed on Linux, created by [`DesktopHost`].
 #[derive(Debug, Clone)]
 pub struct DesktopEmbedTarget {
     /// Selected strategy.
@@ -61,82 +54,25 @@ pub struct DesktopEmbedTarget {
     pub snapshot: DesktopHierarchySnapshot,
 }
 
-/// Multi-monitor desktop host. Uninhabited on Linux: [`DesktopHost::new`] always fails.
-#[derive(Debug)]
-pub struct DesktopHost {
-    never: Infallible,
+/// Diagnostic description of how the Linux host places wallpaper windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopHierarchySnapshot {
+    /// Human-readable name of the selected backend.
+    backend: String,
 }
 
-impl Drop for DesktopHost {
-    /// Never runs: the type is uninhabited. The impl keeps `drop(..)` meaningful to callers,
-    /// as on Windows where these types own OS resources.
-    fn drop(&mut self) {
-        match self.never {}
+impl DesktopHierarchySnapshot {
+    /// Creates a snapshot naming the selected backend.
+    pub(crate) fn new(backend: impl Into<String>) -> Self {
+        Self {
+            backend: backend.into(),
+        }
     }
 }
 
-impl DesktopHost {
-    /// Always returns `Err(Unsupported("desktop host"))` until a Linux backend exists.
-    pub fn new(config: DesktopHostConfig) -> Result<Self> {
-        let _ = config;
-        Err(DesktopHostError::Unsupported("desktop host"))
-    }
-
-    /// Returns the slice of active per-monitor embedded windows.
-    #[must_use]
-    pub fn windows(&self) -> &[WallpaperWindow] {
-        match self.never {}
-    }
-
-    /// Reveals all embedded wallpaper windows created with `start_hidden: true`.
-    pub fn reveal_windows(&self) {
-        match self.never {}
-    }
-
-    /// Returns the active desktop embedding target metadata.
-    #[must_use]
-    pub const fn embed_target(&self) -> &DesktopEmbedTarget {
-        match self.never {}
-    }
-
-    /// Returns the last sampled per-monitor pause states.
-    #[must_use]
-    pub fn pause_states(&self) -> &HashMap<String, PauseReason> {
-        match self.never {}
-    }
-
-    /// Returns the last sampled cursor position, if any.
-    #[must_use]
-    pub const fn last_cursor(&self) -> Option<&CursorSnapshot> {
-        match self.never {}
-    }
-
-    /// Samples the live cursor position directly.
-    pub fn sample_cursor_now(&mut self) -> Option<&CursorSnapshot> {
-        match self.never {}
-    }
-
-    /// Enables background raw mouse input tracking.
-    pub fn enable_raw_mouse_input_now(&self) -> Result<()> {
-        match self.never {}
-    }
-
-    /// Drains latched primary mouse button `(downs, ups)` counters.
-    #[must_use]
-    pub fn take_raw_left_button_events(&self) -> (u32, u32) {
-        match self.never {}
-    }
-
-    /// Sleeps until an event arrives or `timeout_ms` elapses.
-    pub fn wait_for_events(&self, timeout_ms: u32) {
-        let _ = timeout_ms;
-        match self.never {}
-    }
-
-    /// Drains pending events and reconciles monitor, cursor and pause state.
-    pub fn poll_events(&mut self, check_pause_now: bool) -> Result<HostFrameEvents> {
-        let _ = check_pause_now;
-        match self.never {}
+impl fmt::Display for DesktopHierarchySnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Wayland desktop host, backend: {}", self.backend)
     }
 }
 
@@ -194,12 +130,14 @@ pub fn lower_process_tree_priority_below_normal() {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DesktopHostConfig, DesktopHostError, PixelRect};
+    use crate::{DesktopHostError, PixelRect};
 
     #[test]
-    fn desktop_host_reports_unsupported() {
-        let err = DesktopHost::new(DesktopHostConfig::default()).expect_err("must fail");
-        assert!(matches!(err, DesktopHostError::Unsupported("desktop host")));
+    fn snapshot_names_the_backend() {
+        assert_eq!(
+            DesktopHierarchySnapshot::new("GNOME Shell extension").to_string(),
+            "Wayland desktop host, backend: GNOME Shell extension"
+        );
     }
 
     #[test]
