@@ -50,7 +50,7 @@ pub enum WebIpcMessage {
     },
 }
 
-/// Configuration for creating a [`WebWallpaperView`].
+/// Configuration for creating a [`WebWallpaperView`](crate::WebWallpaperView).
 #[derive(Debug, Clone)]
 pub struct WebWallpaperConfig {
     /// Root folder of the web wallpaper on disk.

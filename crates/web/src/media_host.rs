@@ -33,7 +33,7 @@ pub const MEDIA_PROTOCOL_SCHEME: &str = "framemedia";
 #[cfg(windows)]
 const MAX_STREAM_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Configuration for [`MediaWallpaperView`].
+/// Configuration for [`MediaWallpaperView`](crate::MediaWallpaperView).
 #[derive(Debug, Clone)]
 pub struct MediaWallpaperConfig {
     /// Local video or image file path on disk.
