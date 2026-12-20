@@ -63,7 +63,7 @@ Every file belongs to one of three zones.
 - New Linux modules: `crates/<crate>/src/linux/**` (and `src/linux.rs` if a single file is enough).
 - New platform-neutral files that only Linux work introduces (for example a shell-backend
   trait file inside `src/linux/`).
-- GNOME Shell extension sources: `linux/gnome-shell-extension/**`.
+- GNOME Shell extension sources and Linux packaging files: `linux/**` (for example `linux/gnome-shell-extension/**`).
 - Linux docs: `docs/linux/**`, plus specs and plans under `docs/superpowers/**`.
 - A **new** Linux job in `.github/workflows/ci.yml`. Do not edit the existing Windows job.
 
@@ -233,9 +233,8 @@ origin/linux ───┴── integration branch: everything Linux, plus this 
 ## 8. Linux development setup (Ubuntu 26.04)
 
 ```bash
-sudo apt install build-essential pkg-config libasound2-dev \
+sudo apt install build-essential pkg-config libasound2-dev libwayland-dev \
                  libvulkan1 mesa-vulkan-drivers vulkan-tools
-# needed from slice 2:    sudo apt install libwayland-dev
 # runtime, video slice:   sudo apt install libmpv2
 cargo xtask ci
 ```

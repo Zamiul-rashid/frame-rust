@@ -24,11 +24,11 @@ Ubuntu 26.04 (GNOME Shell 50) is the primary target and GNOME 46 is the floor. A
 Ubuntu 26.04 (24.04 untested):
 
 ```bash
-sudo apt install build-essential pkg-config libasound2-dev libvulkan1 mesa-vulkan-drivers vulkan-tools
+sudo apt install build-essential pkg-config libasound2-dev libwayland-dev libvulkan1 mesa-vulkan-drivers vulkan-tools
 vulkaninfo --summary   # must list at least one device (a hardware GPU and/or llvmpipe)
 ```
 
-Needed from slice 2: `libwayland-dev`.
+`libwayland-dev` is required from slice 2 (the Wayland client).
 
 Runtime, video slice only: `sudo apt install libmpv2`.
 
