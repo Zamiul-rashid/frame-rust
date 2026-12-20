@@ -223,7 +223,8 @@ origin/linux ───┴── integration branch: everything Linux, plus this 
 
 ```bash
 sudo apt install build-essential pkg-config libasound2-dev \
-                 libvulkan1 mesa-vulkan-drivers libwayland-dev
+                 libvulkan1 mesa-vulkan-drivers vulkan-tools
+# needed from slice 2:    sudo apt install libwayland-dev
 # runtime, video slice:   sudo apt install libmpv2
 cargo xtask ci
 ```

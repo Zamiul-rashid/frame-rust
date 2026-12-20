@@ -21,18 +21,14 @@ Ubuntu 26.04 (GNOME Shell 50) is the primary target and GNOME 46 is the floor. A
 
 ## Build prerequisites
 
-Ubuntu 26.04 (also fine on 24.04):
+Ubuntu 26.04 (24.04 untested):
 
 ```bash
 sudo apt install build-essential pkg-config libasound2-dev libvulkan1 mesa-vulkan-drivers vulkan-tools
 vulkaninfo --summary   # must list at least one device (a hardware GPU and/or llvmpipe)
 ```
 
-`frame-web` and `frame-ui` use `wry`, which pulls in the GTK/WebKitGTK `-sys` crates on Linux. Building them (and so `cargo check --workspace` / `cargo xtask ci`) also needs:
-
-```bash
-sudo apt install libwebkit2gtk-4.1-dev   # brings in the GTK 3, libsoup 3 and JavaScriptCore GTK dev packages
-```
+Needed from slice 2: `libwayland-dev`.
 
 Runtime, video slice only: `sudo apt install libmpv2`.
 
@@ -62,7 +58,7 @@ tests/fixtures/linux/
 | --- | --- | --- |
 | `video/*.mp4` | [Pexels](https://www.pexels.com/videos/) or [Pixabay](https://pixabay.com/videos/) | Free licence; pick a short seamless loop, trim/re-encode locally (H.264 for 1080p, 4K source for `loop-4k`) |
 | `image/still-4k.jpg`, `image/anim.gif` | [Wallhaven](https://wallhaven.cc/) or [Unsplash](https://unsplash.com/) | Check each item's licence; local use only |
-| `live2d/<model>/` | Live2D official sample models (Live2D Cubism SDK samples) | Free Material License; **local use only, never redistribute or commit** |
+| `live2d/<model>/` | Live2D official sample models (Live2D Cubism SDK samples) | Free Material License — check its terms; this project uses the sample models locally only (never redistribute or commit) |
 | `scene-nowe/` | Written by hand from the `frame-scene` parser tests (see plan Task 9) | Ours; still not committed |
 
 **Never use MoeWalls, MotionBGs or similar wallpaper-rip sites.** Those files are ripped from Wallpaper Engine / third-party works and are not licensed for this use.
