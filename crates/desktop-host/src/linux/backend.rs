@@ -1,0 +1,111 @@
+//! Shell backend selection: which compositor mechanism places the wallpaper windows.
+//!
+//! [`select_backend`] is a pure decision from what the compositor advertises and
+//! `XDG_CURRENT_DESKTOP`. [`ShellBackend`] hides the chosen mechanism from the desktop host.
+//! The `wlr-layer-shell` backend is a reserved slot that reports `Unsupported` for now.
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into the desktop host in a later task")
+)]
+
+use super::gnome;
+use crate::{DesktopHostError, Result};
+
+/// The compositor mechanism that places wallpaper windows behind everything else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackendKind {
+    /// A GNOME Shell extension adopts ordinary toplevels and talks D-Bus.
+    GnomeShell,
+    /// A `zwlr_layer_shell_v1` background-layer surface (wlroots-style compositors).
+    WlrLayerShell,
+}
+
+/// What the desktop host needs from the compositor-specific part.
+pub(crate) trait ShellBackend: Send {
+    /// Returns which mechanism this backend implements.
+    fn kind(&self) -> BackendKind;
+
+    /// Returns the latest cursor report `(x, y, monitor_index)` in logical stage coordinates,
+    /// or `None` before the first report or when the backend cannot track the cursor.
+    fn latest_cursor(&self) -> Option<(i32, i32, i32)>;
+}
+
+/// Chooses the backend: layer shell if advertised, else GNOME when `xdg_current_desktop`
+/// (a `:`-separated list) contains a `GNOME` token (case-insensitive), else `Unsupported`.
+pub(crate) fn select_backend(
+    has_layer_shell: bool,
+    xdg_current_desktop: Option<&str>,
+) -> Result<BackendKind> {
+    if has_layer_shell {
+        return Ok(BackendKind::WlrLayerShell);
+    }
+    let is_gnome = xdg_current_desktop.is_some_and(|list| {
+        list.split(':')
+            .any(|token| token.eq_ignore_ascii_case("GNOME"))
+    });
+    if is_gnome {
+        Ok(BackendKind::GnomeShell)
+    } else {
+        Err(DesktopHostError::Unsupported("this Wayland compositor"))
+    }
+}
+
+/// Connects the backend for `kind`.
+///
+/// # Errors
+///
+/// [`DesktopHostError::GnomeExtensionMissing`] when the GNOME extension is absent or has a
+/// different protocol version, and `Unsupported` for the reserved layer-shell slot.
+pub(crate) fn create_backend(kind: BackendKind) -> Result<Box<dyn ShellBackend>> {
+    match kind {
+        BackendKind::GnomeShell => Ok(Box::new(gnome::connect_gnome_backend()?)),
+        BackendKind::WlrLayerShell => Err(DesktopHostError::Unsupported("wlr-layer-shell backend")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DesktopHostError;
+
+    #[test]
+    fn layer_shell_wins_over_the_desktop_name() {
+        assert_eq!(
+            select_backend(true, None).ok(),
+            Some(BackendKind::WlrLayerShell)
+        );
+        assert_eq!(
+            select_backend(true, Some("GNOME")).ok(),
+            Some(BackendKind::WlrLayerShell)
+        );
+    }
+
+    #[test]
+    fn gnome_is_matched_as_a_colon_separated_token() {
+        for desktop in ["ubuntu:GNOME", "GNOME-Flashback:GNOME", "gnome"] {
+            assert_eq!(
+                select_backend(false, Some(desktop)).ok(),
+                Some(BackendKind::GnomeShell),
+                "{desktop}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_compositors_are_unsupported() {
+        for desktop in [Some("KDE"), Some("GNOME-Flashback"), Some(""), None] {
+            assert!(matches!(
+                select_backend(false, desktop),
+                Err(DesktopHostError::Unsupported("this Wayland compositor"))
+            ));
+        }
+    }
+
+    #[test]
+    fn wlr_layer_shell_backend_is_a_reserved_slot() {
+        assert!(matches!(
+            create_backend(BackendKind::WlrLayerShell),
+            Err(DesktopHostError::Unsupported("wlr-layer-shell backend"))
+        ));
+    }
+}

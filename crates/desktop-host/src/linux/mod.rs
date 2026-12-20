@@ -9,6 +9,8 @@
 //! Free functions return a neutral value or `Unsupported`; `enumerate_monitors` is real and reads
 //! the compositor's `wl_output` list.
 
+mod backend;
+mod gnome;
 mod monitor;
 mod unsupported;
 mod wayland;

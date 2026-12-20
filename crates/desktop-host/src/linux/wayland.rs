@@ -33,6 +33,8 @@ pub(crate) struct WaylandState {
     pub(crate) fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
     /// `wp_viewporter`, when the compositor offers it.
     pub(crate) viewporter: Option<WpViewporter>,
+    /// Whether the compositor advertises `zwlr_layer_shell_v1`.
+    has_layer_shell: bool,
     /// Per-window shared state keyed by `wl_surface` id; entries die with their window.
     windows: HashMap<ObjectId, Weak<WindowShared>>,
 }
@@ -41,6 +43,15 @@ impl WaylandState {
     /// Returns the tracked `wl_output` / `xdg_output` state.
     pub(crate) fn output_state(&self) -> &OutputState {
         &self.output_state
+    }
+
+    /// Returns `true` when the compositor advertises `zwlr_layer_shell_v1` (backend selection).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by backend selection in the host")
+    )]
+    pub(crate) fn has_layer_shell(&self) -> bool {
+        self.has_layer_shell
     }
 
     /// Registers a window's shared state so surface-keyed events can find it.
@@ -79,6 +90,10 @@ pub(crate) fn connect() -> Result<(Connection, EventQueue<WaylandState>, Wayland
         .map_err(|err| DesktopHostError::Wayland(format!("compositor lacks xdg_wm_base: {err}")))?;
     let fractional_scale_manager = globals.bind(&qh, 1..=1, ()).ok();
     let viewporter = globals.bind(&qh, 1..=1, ()).ok();
+    let has_layer_shell = globals.contents().with_list(|list| {
+        list.iter()
+            .any(|global| global.interface == "zwlr_layer_shell_v1")
+    });
     let mut state = WaylandState {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
@@ -86,6 +101,7 @@ pub(crate) fn connect() -> Result<(Connection, EventQueue<WaylandState>, Wayland
         xdg_shell,
         fractional_scale_manager,
         viewporter,
+        has_layer_shell,
         windows: HashMap::new(),
     };
     for _ in 0..2 {
