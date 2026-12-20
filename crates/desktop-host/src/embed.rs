@@ -18,6 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR};
 
+pub use crate::SurfaceCompositionHint;
 use crate::error::{DesktopHostError, Result, last_win32_err};
 use crate::monitor::{PixelRect, map_screen_rect_to_parent};
 use crate::raii::to_wide_null;
@@ -117,16 +118,6 @@ pub struct DesktopEmbedTarget {
     pub insert_after_hwnd: Option<HWND>,
     /// Diagnostic snapshot captured during probe.
     pub snapshot: DesktopHierarchySnapshot,
-}
-
-/// Presentation surface hint controlling extended styles when embedding a child HWND.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SurfaceCompositionHint {
-    /// Classic GDI or `DxgiFromHwnd` swapchain; adds `WS_EX_LAYERED` + opaque alpha on 24H2.
-    LayeredChild,
-    /// DirectComposition (`wgpu` `DxgiFromVisual` / `CreateSwapChainForComposition`);
-    /// uses `WS_EX_NOREDIRECTIONBITMAP` (or `WS_EX_LAYERED` fallback if requested).
-    DirectCompositionChild,
 }
 
 /// Lists top-level windows matching shell/desktop classes (`Progman`, `WorkerW`,

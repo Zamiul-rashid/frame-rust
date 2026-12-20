@@ -8,7 +8,6 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
-use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -28,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR};
 
+pub use crate::AppWallpaperConfig;
 use crate::error::{DesktopHostError, Result, win32_err};
 use crate::window::WallpaperWindow;
 
@@ -81,32 +81,6 @@ impl Drop for JobObjectGuard {
             unsafe {
                 let _ = CloseHandle(self.0);
             }
-        }
-    }
-}
-
-/// Configuration for launching and embedding an Application wallpaper executable.
-#[derive(Debug, Clone)]
-pub struct AppWallpaperConfig {
-    /// Path to the executable (`.exe`).
-    pub executable: PathBuf,
-    /// Optional working directory (defaults to executable's parent directory).
-    pub working_dir: Option<PathBuf>,
-    /// Optional command-line arguments passed to the application.
-    pub args: Vec<String>,
-    /// Maximum time to wait for the child process to create a visible top-level window.
-    pub window_discover_timeout: Duration,
-}
-
-impl AppWallpaperConfig {
-    /// Creates a config targeting `executable` with a 5-second window discovery timeout.
-    #[must_use]
-    pub fn new(executable: PathBuf) -> Self {
-        Self {
-            working_dir: executable.parent().map(Path::to_path_buf),
-            executable,
-            args: Vec::new(),
-            window_discover_timeout: Duration::from_secs(5),
         }
     }
 }

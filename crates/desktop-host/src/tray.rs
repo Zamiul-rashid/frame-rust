@@ -36,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PCWSTR;
 
+pub use crate::TrayCommand;
 use crate::error::{Result, last_win32_err, win32_err};
 use crate::raii::{OwnedHwnd, WindowClassGuard};
 
@@ -57,23 +58,6 @@ const COLOR_MENU_TEXT: COLORREF = COLORREF(0x00F3_F3F3); // #f3f3f3
 const COLOR_MENU_CHECK: COLORREF = COLORREF(0x00E0_E0E0); // #e0e0e0
 
 static NEXT_TRAY_CLASS_ID: AtomicUsize = AtomicUsize::new(1);
-
-/// User action triggered from the Windows system tray icon menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrayCommand {
-    /// User clicked "Open frame-rust" or double-clicked the tray icon in UI mode.
-    OpenUi,
-    /// User clicked "Next Wallpaper" in UI mode.
-    NextWallpaper,
-    /// User clicked "Pause Wallpaper" / "Resume Wallpaper".
-    TogglePause,
-    /// User clicked "Mute Audio" / "Unmute Audio".
-    ToggleMute,
-    /// User clicked "Reload Wallpaper".
-    Reload,
-    /// User clicked "Exit frame-rust".
-    Exit,
-}
 
 #[derive(Debug, Clone)]
 struct TrayMenuItem {

@@ -6,6 +6,7 @@ use std::fmt;
 #[derive(Debug)]
 pub enum DesktopHostError {
     /// A Win32 API call failed with an HRESULT / last-error wrapper.
+    #[cfg(windows)]
     Win32 {
         /// Human-readable operation name.
         operation: &'static str,
@@ -22,11 +23,14 @@ pub enum DesktopHostError {
     InvalidWindowHandle(&'static str),
     /// Launching or embedding an external application wallpaper failed.
     AppEmbed(String),
+    /// The named feature has no implementation on this operating system yet.
+    Unsupported(&'static str),
 }
 
 impl fmt::Display for DesktopHostError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(windows)]
             Self::Win32 { operation, source } => {
                 write!(f, "Win32 call `{operation}` failed: {source}")
             }
@@ -40,6 +44,7 @@ impl fmt::Display for DesktopHostError {
             Self::NoMonitorsFound => write!(f, "No active display monitors found"),
             Self::InvalidWindowHandle(ctx) => write!(f, "Invalid window handle: {ctx}"),
             Self::AppEmbed(msg) => write!(f, "Application wallpaper error: {msg}"),
+            Self::Unsupported(feature) => write!(f, "{feature} is not supported on Linux yet"),
         }
     }
 }
@@ -47,6 +52,7 @@ impl fmt::Display for DesktopHostError {
 impl std::error::Error for DesktopHostError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            #[cfg(windows)]
             Self::Win32 { source, .. } => Some(source),
             _ => None,
         }
@@ -56,13 +62,28 @@ impl std::error::Error for DesktopHostError {
 /// Convenience result alias for `frame-desktop-host`.
 pub type Result<T> = std::result::Result<T, DesktopHostError>;
 
+#[cfg(windows)]
 pub(crate) fn win32_err(operation: &'static str, source: windows::core::Error) -> DesktopHostError {
     DesktopHostError::Win32 { operation, source }
 }
 
+#[cfg(windows)]
 pub(crate) fn last_win32_err(operation: &'static str) -> DesktopHostError {
     DesktopHostError::Win32 {
         operation,
         source: windows::core::Error::from_thread(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_displays_linux_message() {
+        assert_eq!(
+            DesktopHostError::Unsupported("desktop host").to_string(),
+            "desktop host is not supported on Linux yet"
+        );
     }
 }

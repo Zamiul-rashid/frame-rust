@@ -23,9 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{GUID, PCWSTR};
 
-use crate::embed::{
-    DesktopEmbedTarget, SurfaceCompositionHint, probe_and_prepare_desktop, refresh_desktop_surface,
-};
+use crate::embed::{DesktopEmbedTarget, probe_and_prepare_desktop, refresh_desktop_surface};
 use crate::error::{DesktopHostError, Result, last_win32_err, win32_err};
 use crate::input::{CursorSnapshot, decode_raw_mouse_buttons, register_raw_mouse_input};
 use crate::monitor::{
@@ -33,13 +31,13 @@ use crate::monitor::{
     enumerate_monitors,
 };
 use crate::pause::{
-    PausePolicy, PauseReason, evaluate_app_rule_mute, evaluate_pause_states,
-    sample_live_pause_signals,
+    PauseReason, evaluate_app_rule_mute, evaluate_pause_states, sample_live_pause_signals,
 };
 use crate::raii::{
     OwnedHwnd, PowerNotifyGuard, WindowClassGuard, WtsSessionNotifyGuard, to_wide_null,
 };
 use crate::window::{Synthetic24h2Host, WallpaperWindow};
+pub use crate::{DesktopHostConfig, HostFrameEvents};
 
 /// `GUID_POWER_SAVING_STATUS` (`{E00958C0-C213-4ACE-AC77-FECCED2EEEA5}`).
 const GUID_POWER_SAVING_STATUS: GUID = GUID::from_u128(0xE009_58C0_C213_4ACE_AC77_FECC_ED2E_EEA5);
@@ -71,67 +69,6 @@ impl ObserverFlags {
             power_changed: AtomicBool::new(false),
             session_locked: AtomicBool::new(false),
             quit_requested: AtomicBool::new(false),
-        }
-    }
-}
-
-/// High-level events produced by [`DesktopHost::poll_events`].
-#[derive(Debug, Default)]
-pub struct HostFrameEvents {
-    /// Monitor topology diff (if displays were added, resized, DPI-changed, or removed).
-    pub topology_diff: MonitorTopologyDiff,
-    /// `true` if `explorer.exe` restarted and all wallpaper windows were re-embedded.
-    pub explorer_reattached: bool,
-    /// Latest cursor snapshot if the cursor moved or changed monitor.
-    pub cursor: Option<CursorSnapshot>,
-    /// Current per-monitor pause reasons keyed by monitor device name.
-    pub pause_states: Arc<HashMap<String, PauseReason>>,
-    /// `true` if a user-defined per-app rule requests muting audio while the current foreground
-    /// application is active.
-    pub app_rule_mute: bool,
-    /// `true` if `WM_QUIT` was received.
-    pub quit_requested: bool,
-}
-
-impl HostFrameEvents {
-    /// Returns `true` if every monitor in `pause_states` is currently paused.
-    #[must_use]
-    pub fn all_monitors_paused(&self) -> bool {
-        !self.pause_states.is_empty() && self.pause_states.values().all(|r| r.is_paused())
-    }
-}
-
-/// Configuration for [`DesktopHost`].
-#[derive(Debug, Clone)]
-pub struct DesktopHostConfig {
-    /// Composition style applied to child wallpaper windows on Windows 11 24H2.
-    pub composition_hint: SurfaceCompositionHint,
-    /// Fullscreen / battery saver / lock-screen pause policy.
-    pub pause_policy: PausePolicy,
-    /// Enable background Raw Input cursor tracking (`RIDEV_INPUTSINK`).
-    pub enable_raw_mouse_input: bool,
-    /// Use a synthetic 24H2 host window instead of live Explorer `Progman` (for tests/sandboxes).
-    pub synthetic_host: bool,
-    /// Optional Windows display device name (e.g. `\\.\DISPLAY1`) to bind only one monitor
-    /// when running independent per-monitor wallpaper workers.
-    pub target_monitor: Option<String>,
-    /// Keep newly created embedded windows hidden until [`DesktopHost::reveal_windows`] is called
-    /// after frame 1 presents, eliminating empty desktop flashes during wallpaper transitions.
-    pub start_hidden: bool,
-    /// Stretch a single virtual-desktop-spanning wallpaper window across all connected displays.
-    pub span_all_monitors: bool,
-}
-
-impl Default for DesktopHostConfig {
-    fn default() -> Self {
-        Self {
-            composition_hint: SurfaceCompositionHint::DirectCompositionChild,
-            pause_policy: PausePolicy::default(),
-            enable_raw_mouse_input: true,
-            synthetic_host: false,
-            target_monitor: None,
-            start_hidden: false,
-            span_all_monitors: false,
         }
     }
 }

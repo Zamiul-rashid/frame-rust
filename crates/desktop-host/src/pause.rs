@@ -1,29 +1,39 @@
 //! Power-efficiency pause/throttle detection: per-monitor fullscreen apps,
 //! Windows Battery Saver, and locked desktop sessions.
 
+#[cfg(windows)]
 use std::collections::HashSet;
+#[cfg(windows)]
 use std::mem::size_of;
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT};
+#[cfg(windows)]
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
+#[cfg(windows)]
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow,
     GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
     LWA_ALPHA, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
+#[cfg(windows)]
 use windows::core::{BOOL, PWSTR};
 
 use crate::monitor::{MonitorInfo, PixelRect};
@@ -296,6 +306,7 @@ pub fn evaluate_pause_states(
         .collect()
 }
 
+#[cfg(windows)]
 fn query_power_flags() -> (bool, bool) {
     let mut status = SYSTEM_POWER_STATUS::default();
     // SAFETY: `status` is valid writable memory for `GetSystemPowerStatus`.
@@ -308,19 +319,23 @@ fn query_power_flags() -> (bool, bool) {
 
 /// Queries live Windows Battery Saver status via `GetSystemPowerStatus`.
 #[must_use]
+#[cfg(windows)]
 pub fn query_battery_saver_active() -> bool {
     query_power_flags().0
 }
 
 /// Queries whether the system is currently running on laptop battery power (`ACLineStatus == 0`).
 #[must_use]
+#[cfg(windows)]
 pub fn query_on_battery_power() -> bool {
     query_power_flags().1
 }
 
 /// RAII wrapper around a Win32 process `HANDLE` ensuring `CloseHandle` runs on drop.
+#[cfg(windows)]
 struct OwnedProcessHandle(HANDLE);
 
+#[cfg(windows)]
 impl Drop for OwnedProcessHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -332,6 +347,7 @@ impl Drop for OwnedProcessHandle {
     }
 }
 
+#[cfg(windows)]
 fn query_hwnd_exe_basename(hwnd: HWND) -> Option<String> {
     use std::cell::RefCell;
     thread_local! {
@@ -381,6 +397,7 @@ fn query_hwnd_exe_basename(hwnd: HWND) -> Option<String> {
 /// Collects live fullscreen + power signals from Win32/DWM, ignoring Explorer desktop
 /// windows and any window handles in `ignored_hwnds` (our own wallpaper/observer windows).
 #[must_use]
+#[cfg(windows)]
 pub fn sample_live_pause_signals(
     session_locked: bool,
     ignored_hwnds: &HashSet<isize>,
@@ -411,6 +428,7 @@ pub fn sample_live_pause_signals(
     }
 }
 
+#[cfg(windows)]
 fn is_shell_or_desktop_class_utf16(cls: &[u16]) -> bool {
     const NAMES: &[&[u8]] = &[
         b"Progman",
@@ -443,6 +461,7 @@ fn is_shell_or_desktop_class_utf16(cls: &[u16]) -> bool {
     })
 }
 
+#[cfg(windows)]
 fn query_window_dwm_bounds(hwnd: HWND) -> Option<PixelRect> {
     let mut rect = RECT::default();
     // SAFETY: Querying `DWMWA_EXTENDED_FRAME_BOUNDS` into `RECT`.
@@ -462,6 +481,7 @@ fn query_window_dwm_bounds(hwnd: HWND) -> Option<PixelRect> {
     Some(PixelRect::from(rect))
 }
 
+#[cfg(windows)]
 fn is_window_cloaked(hwnd: HWND) -> bool {
     let mut cloaked: u32 = 0;
     // SAFETY: Querying 4-byte `DWMWA_CLOAKED` attribute on `hwnd`.
@@ -476,6 +496,7 @@ fn is_window_cloaked(hwnd: HWND) -> bool {
     res.is_ok() && cloaked != 0
 }
 
+#[cfg(windows)]
 fn sample_maximized_monitors(ignored_hwnds: &HashSet<isize>) -> Vec<isize> {
     struct EnumCtx<'a> {
         ignored: &'a HashSet<isize>,
@@ -587,6 +608,7 @@ fn sample_maximized_monitors(ignored_hwnds: &HashSet<isize>) -> Vec<isize> {
     ctx.monitors
 }
 
+#[cfg(windows)]
 fn sample_foreground_window(
     ignored_hwnds: &HashSet<isize>,
     query_exe: bool,

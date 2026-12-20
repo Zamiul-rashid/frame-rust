@@ -20,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PCWSTR;
 
+pub use crate::EmbeddedWindowInspection;
 use crate::embed::{
     DesktopEmbedTarget, EmbeddingMode, SurfaceCompositionHint, attach_window_to_desktop,
     attach_window_to_desktop_with_visibility, show_embedded_window,
@@ -262,19 +263,6 @@ impl WallpaperWindow {
             screen_rect,
         }
     }
-}
-
-/// Live Win32 verification state of an embedded `WallpaperWindow`.
-#[derive(Debug, Clone)]
-pub struct EmbeddedWindowInspection {
-    /// Window handle.
-    pub hwnd: isize,
-    /// Reported parent HWND (`Progman` or `WorkerW`).
-    pub parent: Option<isize>,
-    /// Sibling window immediately in front in Z-order (expected: `SHELLDLL_DefView` on 24H2).
-    pub prev_in_z_order: Option<isize>,
-    /// Actual screen bounds reported by `GetWindowRect`.
-    pub screen_rect: Option<PixelRect>,
 }
 
 impl HasWindowHandle for WallpaperWindow {

@@ -2,19 +2,26 @@
 //! coordinate space mapping.
 
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::mem::size_of;
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW, MapWindowPoints,
 };
+#[cfg(windows)]
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetProcessDpiAwarenessContext,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+#[cfg(windows)]
 use windows::core::BOOL;
 
+#[cfg(windows)]
 use crate::error::{DesktopHostError, Result};
 
 /// Standard 100% Windows DPI baseline.
@@ -89,6 +96,7 @@ impl PixelRect {
     }
 }
 
+#[cfg(windows)]
 impl From<RECT> for PixelRect {
     fn from(r: RECT) -> Self {
         Self {
@@ -194,6 +202,7 @@ impl MonitorTopologyDiff {
 ///
 /// Must be called before creating any Win32 window. Safe to call multiple times;
 /// returns `Ok(true)` if newly enabled or `Ok(false)` if already set by manifest/caller.
+#[cfg(windows)]
 pub fn enable_per_monitor_dpi_awareness() -> bool {
     // SAFETY: `SetProcessDpiAwarenessContext` is a process-wide configuration call
     // taking the well-known pseudo-handle `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
@@ -201,6 +210,7 @@ pub fn enable_per_monitor_dpi_awareness() -> bool {
 }
 
 /// Enumerates all active physical monitors sorted deterministically (primary first, then by name).
+#[cfg(windows)]
 pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
     let mut monitors: Vec<MonitorInfo> = Vec::new();
     let ptr = std::ptr::from_mut(&mut monitors).cast::<()>() as isize;
@@ -226,6 +236,7 @@ pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
 }
 
 /// Maps a virtual screen `PixelRect` into a Win32 parent window's client coordinate space.
+#[cfg(windows)]
 pub fn map_screen_rect_to_parent(
     parent: windows::Win32::Foundation::HWND,
     screen_rect: PixelRect,
@@ -248,6 +259,7 @@ pub fn map_screen_rect_to_parent(
     PixelRect::new(pts[0].x, pts[0].y, pts[1].x, pts[1].y)
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn enum_monitor_proc(
     hmonitor: HMONITOR,
     _hdc: HDC,
@@ -353,6 +365,7 @@ mod tests {
         assert!(!monitor.is_covered_by(PixelRect::new(0, 0, 1920, 1040), 2));
     }
 
+    #[cfg(windows)]
     #[test]
     fn enumerate_monitors_finds_at_least_one_display() {
         let monitors = enumerate_monitors().expect("Windows host should report >= 1 monitor");
