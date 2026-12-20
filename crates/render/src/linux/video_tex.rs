@@ -54,9 +54,19 @@ impl VideoTexturePlayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GpuContextConfig;
 
     #[test]
-    fn video_player_type_is_uninhabited() {
-        assert_eq!(std::mem::size_of::<VideoTexturePlayer>(), 0);
+    fn from_mp4_bytes_reports_unsupported() {
+        let cfg = GpuContextConfig::default();
+        let instance = GpuContext::create_instance(cfg);
+        let gpu = GpuContext::new(instance, None, cfg).expect("headless GPU context");
+
+        // The irrefutable `let Err` only compiles while `VideoTexturePlayer` stays uninhabited.
+        let Err(err) = VideoTexturePlayer::from_mp4_bytes(&gpu, &[0u8; 64], 0, "test");
+        assert!(
+            err.contains("not supported on Linux yet"),
+            "unexpected error text: {err}"
+        );
     }
 }
