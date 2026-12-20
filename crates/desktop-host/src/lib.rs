@@ -18,6 +18,9 @@ pub mod tray;
 #[cfg(windows)]
 pub mod window;
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 #[cfg(windows)]
 pub use app_embed::{EmbeddedAppWallpaper, reparent_window_into_host};
 #[cfg(windows)]
@@ -47,6 +50,17 @@ pub use pause::{query_battery_saver_active, query_on_battery_power, sample_live_
 pub use tray::SystemTrayIcon;
 #[cfg(windows)]
 pub use window::{Synthetic24h2Host, WallpaperWindow};
+
+#[cfg(target_os = "linux")]
+pub use linux::{
+    DesktopEmbedTarget, DesktopHierarchySnapshot, DesktopHost, EmbeddedAppWallpaper, EmbeddingMode,
+    NativeWindowHandle, Synthetic24h2Host, SystemTrayIcon, WallpaperWindow,
+    enable_per_monitor_dpi_awareness, enumerate_monitors, inspect_desktop_hierarchy,
+    list_top_level_shell_windows, lower_process_priority_below_normal,
+    lower_process_tree_priority_below_normal, poll_left_mouse_button, probe_and_prepare_desktop,
+    refresh_desktop_surface, signal_named_event, trim_process_tree_working_sets,
+    trim_process_working_set,
+};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
