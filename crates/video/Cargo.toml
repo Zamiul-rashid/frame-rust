@@ -10,4 +10,8 @@ workspace = true
 
 [dependencies]
 libloading = "0.9.1"
+raw-window-handle = "0.6.2"
 tracing = "0.1.44"
+
+[target."cfg(target_os = \"linux\")".dependencies]
+khronos-egl = { version = "6.0.0", features = ["dynamic"] }

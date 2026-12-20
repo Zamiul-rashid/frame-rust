@@ -2,6 +2,8 @@
 //! LGPL-2.1 `libmpv` (`libmpv-2.dll` / `mpv-2.dll`) over native D3D11VA zero-copy.
 
 pub mod error;
+#[cfg(target_os = "linux")]
+mod linux;
 pub mod mpv_ffi;
 pub mod player;
 pub mod scaling;

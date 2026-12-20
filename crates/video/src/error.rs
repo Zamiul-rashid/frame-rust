@@ -42,6 +42,10 @@ pub enum VideoError {
     InteriorNul(String),
     /// The target video file does not exist on disk.
     MediaFileNotFound(PathBuf),
+    /// The named feature has no implementation on this operating system yet.
+    Unsupported(&'static str),
+    /// Setting up or running the render backend (EGL surface, mpv render context) failed.
+    Render(String),
 }
 
 impl fmt::Display for VideoError {
@@ -87,6 +91,8 @@ impl fmt::Display for VideoError {
             Self::MediaFileNotFound(path) => {
                 write!(f, "Video media file not found: `{}`", path.display())
             }
+            Self::Unsupported(feature) => write!(f, "{feature} is not supported on Linux yet"),
+            Self::Render(reason) => write!(f, "Video render backend error: {reason}"),
         }
     }
 }
@@ -95,3 +101,24 @@ impl std::error::Error for VideoError {}
 
 /// Convenience result alias for `frame-video`.
 pub type Result<T> = std::result::Result<T, VideoError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_displays_linux_message() {
+        assert_eq!(
+            VideoError::Unsupported("x").to_string(),
+            "x is not supported on Linux yet"
+        );
+    }
+
+    #[test]
+    fn render_error_displays_the_reason() {
+        assert_eq!(
+            VideoError::Render("no EGL".to_owned()).to_string(),
+            "Video render backend error: no EGL"
+        );
+    }
+}
