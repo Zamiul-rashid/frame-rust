@@ -30,6 +30,8 @@ use crate::{
 
 /// How long startup (and window re-creation) waits for the first xdg configure of each window.
 const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest sleep between non-blocking socket checks in [`DesktopHost::wait_for_events`].
+const EVENT_WAIT_SLICE: Duration = Duration::from_millis(8);
 
 /// Multi-monitor Wayland desktop host owning one wallpaper window per monitor.
 pub struct DesktopHost {
@@ -174,20 +176,34 @@ impl DesktopHost {
         (0, 0)
     }
 
-    /// Blocks on the Wayland socket until events arrive or `timeout_ms` elapses.
+    /// Waits up to `timeout_ms` for Wayland events, returning early once events are queued.
     ///
     /// Returns immediately when events are already queued. Arrived data is read into the queue
     /// and dispatched by the next [`Self::poll_events`].
+    ///
+    /// The wait never blocks on the shared socket. The Vulkan WSI (Mesa) reads the same
+    /// `wl_display` from its own threads to receive presentation feedback and buffer releases, and
+    /// a host thread that polls the socket and then takes a read guard contends with them: the
+    /// swapchain's acquire then times out about once per second and the frame rate collapses.
+    /// So the wait sleeps in short slices and, after each one, only does a non-blocking read.
     pub fn wait_for_events(&self, timeout_ms: u32) {
         if let Err(err) = self.conn.flush() {
             tracing::warn!(error = %err, "flushing the Wayland connection failed");
         }
-        // Errors resurface in the next dispatch, which reports them as `quit_requested`.
-        let _ = wait_and_read(
-            &self.conn,
-            &self.queue,
-            Some(Duration::from_millis(u64::from(timeout_ms))),
-        );
+        let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        loop {
+            // Errors resurface in the next dispatch, which reports them as `quit_requested`.
+            let _ = wait_and_read(&self.conn, &self.queue, Some(Duration::ZERO));
+            // `prepare_read` fails exactly when events are already queued for the host.
+            if self.queue.prepare_read().is_none() {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            std::thread::sleep(remaining.min(EVENT_WAIT_SLICE));
+        }
     }
 
     /// Dispatches pending Wayland events, reconciles monitors, and reads the cursor.
