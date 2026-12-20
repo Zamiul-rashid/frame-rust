@@ -23,6 +23,14 @@ pub struct WebWallpaperView {
     never: std::convert::Infallible,
 }
 
+impl Drop for WebWallpaperView {
+    /// Never runs (no instance can exist); the impl mirrors the Windows type, which owns a
+    /// WebView2 controller, so callers' explicit `drop(view)` stays meaningful.
+    fn drop(&mut self) {
+        match self.never {}
+    }
+}
+
 impl WebWallpaperView {
     /// Always fails with [`WebError::Unsupported`]: web wallpapers are not supported on Linux yet.
     pub fn build_for_window<W: HasWindowHandle>(
@@ -139,6 +147,14 @@ impl WebWallpaperView {
 /// Uninhabited Linux stand-in for the WebView2 media wallpaper view; it can never be constructed.
 pub struct MediaWallpaperView {
     never: std::convert::Infallible,
+}
+
+impl Drop for MediaWallpaperView {
+    /// Never runs (no instance can exist); the impl mirrors the Windows type, which owns a
+    /// WebView2 controller, so callers' explicit `drop(view)` stays meaningful.
+    fn drop(&mut self) {
+        match self.never {}
+    }
 }
 
 impl MediaWallpaperView {
