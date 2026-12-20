@@ -51,6 +51,7 @@ pub enum VideoError {
 impl fmt::Display for VideoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(windows)]
             Self::LibraryNotFound {
                 searched,
                 last_error,
@@ -65,6 +66,25 @@ impl fmt::Display for VideoError {
                 )?;
                 writeln!(f, "Searched locations:")?;
                 for p in searched {
+                    writeln!(f, "  - {}", p.display())?;
+                }
+                write!(f, "Last loader error: {last_error}")
+            }
+            #[cfg(not(windows))]
+            Self::LibraryNotFound {
+                searched,
+                last_error,
+            } => {
+                writeln!(f, "Could not load libmpv (`libmpv.so.2` / `libmpv.so`).")?;
+                writeln!(
+                    f,
+                    "Install it (Ubuntu: `sudo apt install libmpv2`), or point `FRAME_MPV_DLL` / `--mpv-dll <path>` at a libmpv shared library."
+                )?;
+                writeln!(f, "Searched locations:")?;
+                for p in searched
+                    .iter()
+                    .filter(|p| p.extension().is_none_or(|ext| ext != "dll"))
+                {
                     writeln!(f, "  - {}", p.display())?;
                 }
                 write!(f, "Last loader error: {last_error}")
@@ -112,6 +132,26 @@ mod tests {
             VideoError::Unsupported("x").to_string(),
             "x is not supported on Linux yet"
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn missing_library_message_uses_linux_wording() {
+        let text = VideoError::LibraryNotFound {
+            searched: vec![
+                PathBuf::from("/custom/libmpv.so.2"),
+                PathBuf::from("libmpv-2.dll"),
+                PathBuf::from("libmpv.so.2"),
+            ],
+            last_error: "dlopen failed".to_owned(),
+        }
+        .to_string();
+        assert!(text.contains("sudo apt install libmpv2"));
+        assert!(text.contains("  - /custom/libmpv.so.2"));
+        assert!(text.contains("  - libmpv.so.2"));
+        assert!(text.contains("Last loader error: dlopen failed"));
+        assert!(!text.contains(".dll"));
+        assert!(!text.contains("-Dgpl=false"));
     }
 
     #[test]
