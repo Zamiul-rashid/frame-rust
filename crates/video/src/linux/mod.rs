@@ -1,0 +1,141 @@
+//! Linux video backend: libmpv render API drawing through EGL into a Wayland wallpaper window.
+//!
+//! Wayland has no `wid` embedding, so mpv runs with `vo=libmpv` and a render context
+//! ([`render`]) that draws into an EGL window surface ([`egl`]) created on the wallpaper's
+//! `wl_surface`. This module applies the mpv option set and starts the render thread.
+
+mod egl;
+mod render;
+
+use std::ffi::c_void;
+use std::sync::Arc;
+
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+
+pub(crate) use render::RenderThread;
+
+use crate::error::{Result, VideoError};
+use crate::mpv_ffi::{MpvHandle, MpvLibrary};
+use crate::player::VideoPlayerConfig;
+
+/// Pre-init mpv options shared with the Windows player (minimal RAM, CPU and startup latency).
+/// Each is non-fatal if an older libmpv rejects it.
+const TUNING_OPTIONS: [(&str, &str); 23] = [
+    ("config", "no"),
+    ("load-scripts", "no"),
+    ("ytdl", "no"),
+    ("osc", "no"),
+    ("osd-level", "0"),
+    ("input-default-bindings", "no"),
+    ("input-vo-keyboard", "no"),
+    ("input-cursor", "no"),
+    ("cursor-autohide", "no"),
+    ("keep-open", "yes"),
+    ("image-display-duration", "inf"),
+    ("idle", "yes"),
+    ("interpolation", "no"),
+    ("cache", "no"),
+    ("demuxer-max-bytes", "8MiB"),
+    ("demuxer-max-back-bytes", "2MiB"),
+    ("hr-seek", "no"),
+    ("sub", "no"),
+    ("audio-display", "no"),
+    ("deband", "no"),
+    ("scale", "bilinear"),
+    ("cscale", "bilinear"),
+    ("dscale", "bilinear"),
+];
+
+/// Backend options for the render API: `vo=libmpv` and VA-API/NVDEC decoding with EGL interop
+/// where the driver allows (`auto-safe`), otherwise software decode. The Windows-only
+/// `MpvRenderBackend` variants are ignored on Linux.
+const BACKEND_OPTIONS: [(&str, &str); 3] = [
+    ("vo", "libmpv"),
+    ("hwdec", "auto-safe"),
+    ("dither-depth", "no"),
+];
+
+/// Extracts the `wl_display*` and `wl_surface*` from raw window handles.
+fn wayland_pointers<W>(window: &W) -> Result<(*mut c_void, *mut c_void)>
+where
+    W: HasWindowHandle + HasDisplayHandle + ?Sized,
+{
+    let display = window
+        .display_handle()
+        .map_err(|e| VideoError::Render(format!("no display handle: {e}")))?
+        .as_raw();
+    let surface = window
+        .window_handle()
+        .map_err(|e| VideoError::Render(format!("no window handle: {e}")))?
+        .as_raw();
+    match (display, surface) {
+        (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(surface)) => {
+            Ok((display.display.as_ptr(), surface.surface.as_ptr()))
+        }
+        _ => Err(VideoError::Unsupported("non-Wayland window handle")),
+    }
+}
+
+/// Creates and initializes an mpv core in render-API mode and starts its render thread.
+///
+/// # Safety
+///
+/// The window behind `window` (its `wl_surface` and `wl_display`) must outlive the returned
+/// thread handle, which is also true of the mpv handle: both must be dropped before the window.
+pub(crate) unsafe fn attach<W>(
+    lib: &Arc<MpvLibrary>,
+    window: &W,
+    width: u32,
+    height: u32,
+    config: &VideoPlayerConfig,
+) -> Result<(MpvHandle, RenderThread)>
+where
+    W: HasWindowHandle + HasDisplayHandle + ?Sized,
+{
+    if lib.render_api().is_none() {
+        return Err(VideoError::Unsupported("libmpv render API"));
+    }
+    let (wl_display, wl_surface) = wayland_pointers(window)?;
+    let handle = lib.create_handle()?;
+
+    for (opt, val) in TUNING_OPTIONS {
+        if let Err(err) = handle.set_option_string(opt, val) {
+            tracing::debug!(option = opt, value = val, error = %err, "optional mpv tuning skipped");
+        }
+    }
+    for (opt, val) in BACKEND_OPTIONS {
+        handle.set_option_string(opt, val)?;
+    }
+    handle.set_option_string("loop-file", if config.loop_file { "inf" } else { "no" })?;
+    handle.set_option_string("mute", if config.muted { "yes" } else { "no" })?;
+    let scale = config.scale_mode.mpv_properties();
+    handle.set_option_string("keepaspect", scale.keepaspect)?;
+    handle.set_option_string("panscan", scale.panscan)?;
+    handle.set_option_string("video-unscaled", scale.video_unscaled)?;
+    handle.initialize()?;
+
+    let _ = handle.set_property_f64("volume", config.volume.clamp(0.0, 100.0));
+    let speed = config.speed.clamp(0.1, 4.0);
+    if (speed - 1.0).abs() > f64::EPSILON {
+        let _ = handle.set_property_f64("speed", speed);
+    }
+
+    // SAFETY: `handle` is initialized and returned together with the thread (the caller drops the
+    // thread first and leaks the handle if it cannot be stopped); the Wayland pointers come from
+    // the caller's window, which must outlive both (see this function's contract).
+    let render = unsafe {
+        RenderThread::start(lib, handle.as_raw(), wl_display, wl_surface, width, height)
+    }?;
+    Ok((handle, render))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_options_select_the_render_api_vo_and_safe_hwdec() {
+        assert!(BACKEND_OPTIONS.contains(&("vo", "libmpv")));
+        assert!(BACKEND_OPTIONS.contains(&("hwdec", "auto-safe")));
+    }
+}
