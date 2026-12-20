@@ -83,7 +83,8 @@ with a one-line reason.
 - **Verbatim moves** of platform-neutral public types out of an otherwise all-Win32 file into
   that crate's `lib.rs` (the owner asked for shared types to live in `lib.rs`). Move it
   character-for-character: same name, fields, docs and derives, with the old path still re-exported.
-  Currently: `DesktopHostConfig` and `HostFrameEvents` (from `host.rs`), `SurfaceCompositionHint` (from `embed.rs`).
+  Currently: `DesktopHostConfig` and `HostFrameEvents` (from `host.rs`), `SurfaceCompositionHint` (from `embed.rs`),
+  `TrayCommand` (from `tray.rs`), `EmbeddedWindowInspection` (from `window.rs`) and `AppWallpaperConfig` with its `impl` (from `app_embed.rs`).
 - `render/src/context.rs`: platform-dependent `Default` values (Vulkan on Linux instead of DX12).
 - `video/src/mpv_ffi.rs`: Linux library names in the candidate search list.
 - `frame-tools` and `frame-ui` entry points: crate-level gating only, when a whole crate
