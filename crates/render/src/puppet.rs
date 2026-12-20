@@ -258,6 +258,7 @@ impl PuppetRig {
                 0.0
             };
             let limit = bone_count.min(clip.bone_alpha_tracks.len());
+            #[allow(clippy::needless_range_loop)]
             for bi in 0..limit {
                 let track = &clip.bone_alpha_tracks[bi];
                 if track.is_empty() {
@@ -422,6 +423,7 @@ impl PuppetRig {
         compute_world_matrices_into(&self.parents, local_mats, world_pose, visit_state);
 
         // Pack each bone's `skin = world_pose[i] * inv_bind_world[i]` into 64-byte std140 `mat4x3`.
+        #[allow(clippy::needless_range_loop)]
         for i in 0..bone_count {
             let skin = mul_mat4(&world_pose[i], &self.inv_bind_world[i]);
             let base = i * 64;
@@ -794,6 +796,7 @@ fn invert_mat4(m: &[f32; 16]) -> [f32; 16] {
         for r in 0..4 {
             if r != i {
                 let factor = aug[r][i];
+                #[allow(clippy::needless_range_loop)]
                 for c in 0..8 {
                     aug[r][c] -= factor * aug[i][c];
                 }
