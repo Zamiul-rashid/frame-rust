@@ -21,7 +21,20 @@ Ubuntu 26.04 (GNOME Shell 50) is the primary target and GNOME 46 is the floor. A
 
 ## Build prerequisites
 
-_The apt line is added in the build-prerequisites commit._
+Ubuntu 26.04 (also fine on 24.04):
+
+```bash
+sudo apt install build-essential pkg-config libasound2-dev libvulkan1 mesa-vulkan-drivers vulkan-tools
+vulkaninfo --summary   # must list at least one device (a hardware GPU and/or llvmpipe)
+```
+
+`frame-web` and `frame-ui` use `wry`, which pulls in the GTK/WebKitGTK `-sys` crates on Linux. Building them (and so `cargo check --workspace` / `cargo xtask ci`) also needs:
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev   # brings in the GTK 3, libsoup 3 and JavaScriptCore GTK dev packages
+```
+
+Runtime, video slice only: `sudo apt install libmpv2`.
 
 ---
 
