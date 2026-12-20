@@ -1,0 +1,89 @@
+# Linux Manual Test Checklists
+
+Some Linux behaviors cannot be reliably verified in headless CI or sandboxed agent sessions because they depend on a live GNOME Wayland session, physical monitors, GPU drivers, and external local media. This file is the Linux counterpart of [`docs/MANUAL_TESTS.md`](../MANUAL_TESTS.md).
+
+Execute these commands from a normal terminal in the repository root and record Pass/Fail. Fill in the environment block first, once per run.
+
+---
+
+## Test Environment Metadata (Fill Per Run)
+- **Ubuntu Version** (`lsb_release -d`): _Fill on run_
+- **GNOME Shell** (`gnome-shell --version`): _Fill on run_
+- **Session type** (`echo $XDG_SESSION_TYPE`, expect `wayland`): _Fill on run_
+- **GPU(s) & Vulkan driver** (`vulkaninfo --summary`; note `deviceName`, `driverName`, `driverInfo`): _Fill on run_
+- **Monitor Topology** (count, resolutions, scale factors, arrangement): _Fill on run_
+- **libmpv version** (`dpkg -s libmpv2 | grep Version`; only needed from the video slice on): _Fill on run_
+
+### GNOME 46 test host
+Ubuntu 26.04 (GNOME Shell 50) is the primary target and GNOME 46 is the floor. A second machine (Ubuntu 24.04, GNOME Shell 46.0, AMD Vega) is used for the GNOME 46 floor checks. Record which host each result came from.
+
+---
+
+## Build prerequisites
+
+_The apt line is added in the build-prerequisites commit._
+
+---
+
+## Fixtures (Gitignored — Do Not Commit)
+
+**Nothing under `tests/fixtures/` is ever committed.** The directory is gitignored (except `tests/fixtures/README.md`); keep it that way. No Wallpaper Engine assets may be copied into the repository or into these fixtures.
+
+### Layout
+```text
+tests/fixtures/linux/
+├── video/
+│   ├── loop-1080p.mp4
+│   └── loop-4k.mp4
+├── image/
+│   ├── still-4k.jpg
+│   └── anim.gif
+├── live2d/<model>/<model>.model3.json   # plus the model's textures/motions
+└── scene-nowe/
+    ├── project.json
+    └── scene.json                        # hand-written; no .tex files
+```
+
+### Where to get them
+| Fixture | Source | Licence note |
+| --- | --- | --- |
+| `video/*.mp4` | [Pexels](https://www.pexels.com/videos/) or [Pixabay](https://pixabay.com/videos/) | Free licence; pick a short seamless loop, trim/re-encode locally (H.264 for 1080p, 4K source for `loop-4k`) |
+| `image/still-4k.jpg`, `image/anim.gif` | [Wallhaven](https://wallhaven.cc/) or [Unsplash](https://unsplash.com/) | Check each item's licence; local use only |
+| `live2d/<model>/` | Live2D official sample models (Live2D Cubism SDK samples) | Free Material License; **local use only, never redistribute or commit** |
+| `scene-nowe/` | Written by hand from the `frame-scene` parser tests (see plan Task 9) | Ours; still not committed |
+
+**Never use MoeWalls, MotionBGs or similar wallpaper-rip sites.** Those files are ripped from Wallpaper Engine / third-party works and are not licensed for this use.
+
+---
+
+## Slice 1: Core crates and headless `frame-tools` on Linux
+
+### Commands to Run
+```bash
+# 0. Gate (fmt check, clippy -D warnings, tests)
+cargo xtask ci
+
+# 1. Render the hand-written no-WE scene off-screen (quad + particle fallback layers)
+cargo run --release -p frame-tools -- render-scene tests/fixtures/linux/scene-nowe --out /tmp/nowe.png --time 2.0
+
+# 2. Render a Live2D sample model off-screen
+cargo run --release -p frame-tools -- render-live2d tests/fixtures/linux/live2d/<model>/<model>.model3.json --out /tmp/live2d.png
+
+# 3. Convert .tex / .pkg content to PNG and audit formats (needs a local .tex or .pkg; skip and mark "not run" if you have none)
+cargo run --release -p frame-tools -- tex-to-png <in.tex|folder|in.pkg> /tmp/tex-out
+
+# 4. Desktop commands must fail cleanly on Linux (exit 1, "not supported on Linux yet", no panic)
+cargo run -p frame-tools -- run-scene tests/fixtures/linux/scene-nowe; echo "exit=$?"
+cargo run -p frame-tools -- probe-desktop; echo "exit=$?"
+```
+
+### Checklist
+| Check | Pass | Fail | Notes |
+| --- | --- | --- | --- |
+| `cargo xtask ci` passes on Linux | [ ] | [ ] | |
+| `render-scene` PNG shows the quad and glowing particles over the clear colour; log reports 0 skipped layers | [ ] | [ ] | |
+| `render-live2d` PNG renders the model with correct alpha and masks (compare by eye with the official preview) | [ ] | [ ] | |
+| `tex-to-png` converts a sample and reports formats | [ ] | [ ] | |
+| `run-scene` exits 1 with the `Unsupported` message, no panic | [ ] | [ ] | |
+| `probe-desktop` exits 1 with the `Unsupported` message, no panic | [ ] | [ ] | |
+| Results recorded from the GNOME 46 host as well | [ ] | [ ] | |
