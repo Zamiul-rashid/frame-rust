@@ -5,10 +5,13 @@
 //! Launches the Wallpaper Engine–inspired library browser, property inspector, display map,
 //! settings panel, and persistent Windows system tray supervisor.
 
+#[cfg(windows)]
 use std::path::PathBuf;
 
+#[cfg(windows)]
 use frame_ui::{UiApp, UiAppConfig};
 
+#[cfg(windows)]
 #[cfg(not(debug_assertions))]
 fn attach_parent_console_if_cli(args: &[String]) {
     if args
@@ -25,6 +28,7 @@ fn attach_parent_console_if_cli(args: &[String]) {
     }
 }
 
+#[cfg(windows)]
 fn init_logging() {
     let dir = frame_ui::logs_dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -57,6 +61,7 @@ fn init_logging() {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(not(debug_assertions))]
@@ -195,12 +200,21 @@ fn main() {
     }
 }
 
+#[cfg(windows)]
 fn parse_str_flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.windows(2)
         .find(|w| w[0] == name)
         .map(|w| w[1].as_str())
 }
 
+#[cfg(windows)]
 fn parse_u64_flag(args: &[String], name: &str) -> Option<u64> {
     parse_str_flag(args, name).and_then(|v| v.parse::<u64>().ok())
+}
+
+/// Linux entry point: the desktop manager only exists on Windows so far.
+#[cfg(not(windows))]
+fn main() -> std::process::ExitCode {
+    eprintln!("frame-ui is not supported on Linux yet");
+    std::process::ExitCode::FAILURE
 }

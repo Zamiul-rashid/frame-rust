@@ -2,6 +2,11 @@
 //! WebView2 (`wry`), Wallpaper Engine–inspired library browser, dynamic `project.json`
 //! property inspector, multi-monitor display map, system tray integration, and an
 //! isolated background wallpaper worker supervisor.
+//!
+//! The whole crate is Windows-only; on other platforms it compiles to an empty library and the
+//! `frame-ui` binary prints an unsupported-platform message.
+
+#![cfg(windows)]
 
 pub mod app;
 pub mod archive;
