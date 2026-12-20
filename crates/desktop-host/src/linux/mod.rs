@@ -5,9 +5,12 @@
 //! (a private `std::convert::Infallible` field) and its constructor returns
 //! [`DesktopHostError::Unsupported`]. Method bodies are `match self.never {}`: no fake values
 //! exist, and the real Linux `DesktopHost` and `WallpaperWindow` replace these types later.
-//! Free functions return a neutral value or `Unsupported`.
+//! Free functions return a neutral value or `Unsupported`; `enumerate_monitors` is real and reads
+//! the compositor's `wl_output` list.
 
+mod monitor;
 mod unsupported;
+mod wayland;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -22,6 +25,7 @@ use crate::{
     MonitorInfo, PauseReason, PixelRect, Result, SurfaceCompositionHint,
 };
 
+pub use monitor::enumerate_monitors;
 pub use unsupported::{
     DesktopHierarchySnapshot, EmbeddedAppWallpaper, Synthetic24h2Host, SystemTrayIcon,
 };
@@ -243,11 +247,6 @@ pub fn poll_left_mouse_button() -> (bool, bool) {
     (false, false)
 }
 
-/// Always returns `Err(Unsupported("monitor enumeration"))` until Linux enumeration exists.
-pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
-    Err(DesktopHostError::Unsupported("monitor enumeration"))
-}
-
 /// Returns `false`: DPI awareness is a Windows process setting with no Linux counterpart.
 pub fn enable_per_monitor_dpi_awareness() -> bool {
     false
@@ -295,9 +294,5 @@ mod tests {
         assert!(SystemTrayIcon::new("frame-rust").is_err());
         assert_eq!(list_top_level_shell_windows(), (0, Vec::new()));
         assert_eq!(poll_left_mouse_button(), (false, false));
-        assert!(matches!(
-            enumerate_monitors(),
-            Err(DesktopHostError::Unsupported(_))
-        ));
     }
 }
