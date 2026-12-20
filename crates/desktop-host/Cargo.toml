@@ -20,3 +20,4 @@ smithay-client-toolkit = { version = "0.20.0", default-features = false }
 wayland-backend = { version = "0.3.17", features = ["client_system"] }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }

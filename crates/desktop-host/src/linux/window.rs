@@ -568,6 +568,7 @@ mod tests {
         let (conn, mut queue, mut state) = connect().expect("connect");
         let monitor = monitors_from_state(&state).remove(0);
         println!("monitor: {monitor:?}");
+        println!("layer shell advertised: {}", state.has_layer_shell());
         let qh = queue.handle();
         let mut window = WallpaperWindow::create(&mut state, &qh, &conn, monitor).expect("create");
         for _ in 0..5 {
