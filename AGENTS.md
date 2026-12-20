@@ -77,25 +77,32 @@ with a one-line reason.
 - `crates/*/Cargo.toml`: move `windows` and other Win-only deps under
   `[target."cfg(windows)".dependencies]`; add Linux deps under `[target."cfg(target_os = \"linux\")".dependencies]`.
 - Mixed files that hold both platform-neutral types and Win32 code (currently
-  `desktop-host/src/{monitor,pause,input,error,lib}.rs`, `audio/src/media.rs`): item-level
-  `#[cfg(windows)]` on the Win32 `use` lines, functions and `impl From<RECT>`-style conversions.
+  `desktop-host/src/{monitor,pause,input,error,lib}.rs`, `audio/src/media.rs`,
+  `web/src/{host,media_host,protocol}.rs`): item-level `#[cfg(windows)]` on the Win32 `use` lines,
+  functions, types, impls and `impl From<RECT>`-style conversions, with no body edits.
   Shared types stay where they are.
+- `desktop-host/src/error.rs` and `web/src/error.rs`: besides gating the Win32 variants, a new public
+  `Unsupported(&'static str)` variant that exists on all OSes (its text names Linux, and no
+  Windows code constructs it).
 - **Verbatim moves** of platform-neutral public types out of an otherwise all-Win32 file into
   that crate's `lib.rs` (the owner asked for shared types to live in `lib.rs`). Move it
   character-for-character: same name, fields, docs and derives, with the old path still re-exported.
   Currently: `DesktopHostConfig` and `HostFrameEvents` (from `host.rs`), `SurfaceCompositionHint` (from `embed.rs`),
   `TrayCommand` (from `tray.rs`), `EmbeddedWindowInspection` (from `window.rs`) and `AppWallpaperConfig` with its `impl` (from `app_embed.rs`).
-- `render/src/context.rs`: platform-dependent `Default` values (Vulkan on Linux instead of DX12).
-- `render/src/text.rs`: sibling `cfg(windows)` / `cfg(not(windows))` font-directory and fallback functions (Linux tries DejaVu Sans, Liberation Sans, Noto Sans).
+- `render/src/context.rs`: the backend `match` moves into a `resolve_backends` function with a `cfg(not(windows))` sibling that returns Vulkan (`Default` is unchanged), plus its tests.
+- `render/src/text.rs`: sibling `cfg(windows)` / `cfg(not(windows))` font-directory and fallback functions (Linux tries DejaVu Sans, Liberation Sans, Noto Sans) (pending owner sign-off).
 - `video/src/mpv_ffi.rs`: Linux library names in the candidate search list.
 - `frame-tools` and `frame-ui` entry points: crate-level gating only, when a whole crate
-  or subcommand cannot exist on Linux yet.
+  or subcommand cannot exist on Linux yet. The one exception is `ui/src/main.rs`, a bin target that
+  cannot be cfg'd out: its Windows `main` and helpers get item-level `#[cfg(windows)]` and a Linux
+  `main` that prints an unsupported message (pending owner sign-off).
 
 ### Red — do not touch in Linux PRs
 
 - Windows implementation bodies: `desktop-host/src/{embed,window,host,raii,tray,app_embed}.rs`,
-  `audio/src/{wasapi,media}.rs`, the internals of `render/src/video_tex.rs`, `web/src/*` hosts,
-  and all of `crates/ui/src/*` beyond crate-level gating.
+  `audio/src/wasapi.rs`, the internals of `render/src/video_tex.rs`, the WebView2 logic in
+  `web/src/*` hosts (their item-level gating is the amber exception above), and all of
+  `crates/ui/src/*` beyond the gating described above.
 - Rendering and format logic: `scene_renderer.rs`, `we_shader.rs`, `particles.rs`, `puppet.rs`,
   `live2d.rs`, `timeline.rs`, all of `frame-pkg` and the `frame-scene` parsers.
 - Release machinery: `installer/`, `scripts/build-release.ps1`, `.github/workflows/release.yml`,
@@ -105,7 +112,7 @@ with a one-line reason.
 If a red-zone change is genuinely needed (for example a real cross-platform bug in the renderer):
 **stop**. Raise it in the issue or as a separate, focused upstream PR, and do not bundle it into Linux work.
 
-Ruled exceptions so far, each a standalone commit and its own upstream PR: the `#[allow(clippy::...)]` lint allows in `render/src/{particles,puppet}.rs` and `video/src/mpv_ffi.rs`, and the `frame-pkg` drive-letter path check (`validate_safe_relative_path`).
+Ruled exceptions so far (pending owner sign-off), each a standalone commit and its own upstream PR: the `#[allow(clippy::...)]` lint allows in `render/src/{particles,puppet}.rs` and `video/src/mpv_ffi.rs`, and the `frame-pkg` drive-letter path check (`validate_safe_relative_path`).
 
 Never rename, reformat, reorder, or "clean up" existing code. No drive-by refactors.
 

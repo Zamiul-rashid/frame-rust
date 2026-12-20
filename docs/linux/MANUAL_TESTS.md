@@ -59,7 +59,7 @@ tests/fixtures/linux/
 | `video/*.mp4` | [Pexels](https://www.pexels.com/videos/) or [Pixabay](https://pixabay.com/videos/) | Free licence; pick a short seamless loop, trim/re-encode locally (H.264 for 1080p, 4K source for `loop-4k`) |
 | `image/still-4k.jpg`, `image/anim.gif` | [Wallhaven](https://wallhaven.cc/) or [Unsplash](https://unsplash.com/) | Check each item's licence; local use only |
 | `live2d/<model>/` | Live2D official sample models (Live2D Cubism SDK samples) | Free Material License — check its terms; this project uses the sample models locally only (never redistribute or commit) |
-| `scene-nowe/` | Written by hand from the `frame-scene` parser tests (see plan Task 9) | Ours; still not committed |
+| `scene-nowe/` | Written by hand from the `frame-scene` parser tests (see the scene-nowe recipe below) | Ours; still not committed |
 
 **Never use MoeWalls, MotionBGs or similar wallpaper-rip sites.** Those files are ripped from Wallpaper Engine / third-party works and are not licensed for this use.
 
