@@ -74,6 +74,17 @@ fn integer_scale_120(scale_120: u32) -> u32 {
     ((scale_120 + SCALE_UNIT / 2) / SCALE_UNIT).max(1) * SCALE_UNIT
 }
 
+/// Returns the scale to use before the compositor reports one: the monitor's, rounded to a whole
+/// number when no viewport can map a fractional buffer back to logical size.
+fn fallback_scale_120(dpi: u32, has_viewport: bool) -> u32 {
+    let scale = (dpi * SCALE_UNIT + 48) / 96;
+    if has_viewport {
+        scale
+    } else {
+        integer_scale_120(scale)
+    }
+}
+
 /// Picks the scale used to size the swapchain: the compositor's preferred fractional scale
 /// when a viewport can map the result back to logical size, otherwise the creation-time scale.
 fn effective_scale_120(preferred: Option<u32>, has_viewport: bool, fallback: u32) -> u32 {
@@ -168,7 +179,6 @@ impl WallpaperWindow {
     /// Creates the toplevel for `monitor` and performs the single initial commit.
     ///
     /// The window stays unmapped until the renderer presents its first frame.
-    #[cfg_attr(not(test), expect(dead_code, reason = "called by the desktop host"))]
     pub(crate) fn create(
         state: &mut WaylandState,
         qh: &QueueHandle<WaylandState>,
@@ -188,17 +198,13 @@ impl WallpaperWindow {
             .as_ref()
             .map(|manager| manager.get_fractional_scale(&surface, qh, Arc::clone(&shared)));
 
-        let monitor_scale_120 = (monitor.dpi_x * SCALE_UNIT + 48) / 96;
-        let fallback_scale_120 = if viewport.is_some() {
-            monitor_scale_120
-        } else {
+        let fallback_scale_120 = fallback_scale_120(monitor.dpi_x, viewport.is_some());
+        if viewport.is_none() {
             tracing::warn!(
                 "wp_viewporter is unavailable; wallpaper buffers use a whole-number scale"
             );
-            let integer = integer_scale_120(monitor_scale_120);
-            surface.set_buffer_scale((integer / SCALE_UNIT) as i32);
-            integer
-        };
+            surface.set_buffer_scale((fallback_scale_120 / SCALE_UNIT) as i32);
+        }
         {
             let mut inner = shared.lock();
             inner.viewport = viewport;
@@ -304,14 +310,25 @@ impl WallpaperWindow {
         buffer_size(width, height, self.scale_120())
     }
 
+    /// Replaces the monitor description after a topology change, keeping the surface.
+    ///
+    /// The creation-time fallbacks (monitor size and scale) follow the new description; the
+    /// compositor's own configure and preferred scale still take precedence once they arrive.
+    pub(crate) fn update_monitor(&mut self, monitor: MonitorInfo) {
+        let mut inner = self.shared.lock();
+        inner.fallback_scale_120 = fallback_scale_120(monitor.dpi_x, inner.viewport.is_some());
+        inner.monitor_physical = (monitor.bounds.width(), monitor.bounds.height());
+        if inner.viewport.is_none() {
+            self.window
+                .wl_surface()
+                .set_buffer_scale((inner.fallback_scale_120 / SCALE_UNIT) as i32);
+        }
+        inner.update_viewport();
+        drop(inner);
+        self.monitor = monitor;
+    }
+
     /// Refreshes [`Self::monitor`] (bounds size and DPI) from the latest configure and scale.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called by the desktop host after dispatching events"
-        )
-    )]
     pub(crate) fn sync(&mut self) {
         let (width, height) = self.physical_size();
         let scale_120 = self.scale_120();
@@ -333,14 +350,12 @@ impl WallpaperWindow {
     /// A configure without a concrete size (a compositor that leaves sizing to the client) also
     /// counts; [`Self::logical_size`] then keeps the monitor size.
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code, reason = "polled by the desktop host"))]
     pub(crate) fn is_configured(&self) -> bool {
         self.shared.lock().acked_configure
     }
 
     /// Returns `true` once the compositor has asked the toplevel to close.
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code, reason = "polled by the desktop host"))]
     pub(crate) fn close_requested(&self) -> bool {
         self.shared.lock().close_requested
     }

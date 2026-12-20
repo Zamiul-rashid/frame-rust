@@ -5,22 +5,9 @@
 //! `match self.never {}`.
 
 use std::convert::Infallible;
-use std::fmt;
 
 use super::{DesktopEmbedTarget, WallpaperWindow};
 use crate::{AppWallpaperConfig, DesktopHostError, PixelRect, Result, TrayCommand};
-
-/// Diagnostic snapshot of the desktop window hierarchy. Uninhabited on Linux.
-#[derive(Debug, Clone)]
-pub struct DesktopHierarchySnapshot {
-    never: Infallible,
-}
-
-impl fmt::Display for DesktopHierarchySnapshot {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.never {}
-    }
-}
 
 /// Synthetic Windows 24H2 test harness. Uninhabited on Linux.
 #[derive(Debug)]

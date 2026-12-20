@@ -3,10 +3,6 @@
 //! [`select_backend`] is a pure decision from what the compositor advertises and
 //! `XDG_CURRENT_DESKTOP`. [`ShellBackend`] hides the chosen mechanism from the desktop host.
 //! The `wlr-layer-shell` backend is a reserved slot that reports `Unsupported` for now.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the desktop host in a later task")
-)]
 
 use super::gnome;
 use crate::{DesktopHostError, Result};
@@ -20,10 +16,42 @@ pub(crate) enum BackendKind {
     WlrLayerShell,
 }
 
+/// Rectangle in logical (compositor) coordinates, as the backend reports monitor geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LogicalRect {
+    /// Left edge.
+    pub x: i32,
+    /// Top edge.
+    pub y: i32,
+    /// Width.
+    pub width: i32,
+    /// Height.
+    pub height: i32,
+}
+
+/// One monitor as the backend (the shell extension) lays it out, in the backend's own order.
+///
+/// The scale is not carried: physical sizes and scales come from the `wl_output` data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BackendMonitor {
+    /// Connector name, matching [`crate::MonitorInfo::device_name`].
+    pub connector: String,
+    /// Logical stage rectangle.
+    pub logical: LogicalRect,
+    /// Whether the shell considers this the primary monitor.
+    pub primary: bool,
+}
+
 /// What the desktop host needs from the compositor-specific part.
 pub(crate) trait ShellBackend: Send {
     /// Returns which mechanism this backend implements.
     fn kind(&self) -> BackendKind;
+
+    /// Asks the backend for its current monitor layout, in the order its cursor reports index.
+    fn monitor_layout(&self) -> Result<Vec<BackendMonitor>>;
+
+    /// Returns `true` once after the backend reported a layout change.
+    fn take_layout_changed(&self) -> bool;
 
     /// Returns the latest cursor report `(x, y, monitor_index)` in logical stage coordinates,
     /// or `None` before the first report or when the backend cannot track the cursor.

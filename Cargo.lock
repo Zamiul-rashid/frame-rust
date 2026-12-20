@@ -979,6 +979,7 @@ name = "frame-desktop-host"
 version = "2.3.2"
 dependencies = [
  "raw-window-handle",
+ "rustix",
  "smithay-client-toolkit",
  "tracing",
  "wayland-backend",
