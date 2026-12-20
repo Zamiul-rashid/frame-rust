@@ -143,9 +143,11 @@ where
         let _ = handle.set_property_f64("speed", speed);
     }
 
-    // SAFETY: `handle` is initialized and returned together with the thread (the caller drops the
-    // thread first and leaks the handle if it cannot be stopped); the Wayland pointers come from
-    // the caller's window, which must outlive both (see this function's contract).
+    // SAFETY: `handle` is initialized. The render thread is joined when the `RenderThread` value
+    // is dropped, including on `start`'s error paths (`Drop`), and `handle` is dropped after it:
+    // here on error (locals drop in reverse order of declaration) and in `VideoPlayer` through its
+    // field order (`render` before `handle`). The Wayland pointers come from the caller's window,
+    // which must outlive both (see this function's contract).
     let render = unsafe {
         RenderThread::start(lib, handle.as_raw(), wl_display, wl_surface, width, height)
     }?;

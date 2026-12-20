@@ -188,16 +188,26 @@ impl EglWindow {
             )
             .map_err(|e| render_err("eglChooseConfig", &e))?
             .ok_or_else(|| VideoError::Render("no matching EGL config".into()))?;
+        // Load libwayland-egl before creating any EGL object, so a missing library leaks nothing.
+        let wl_egl = WaylandEglLib::load()?;
         let context = egl
             .create_context(display, config, None, &[egl::NONE])
             .map_err(|e| render_err("eglCreateContext", &e))?;
+        // Destroys the context again on the error paths below (the `shared` display is released
+        // when it drops).
+        let destroy_context = || {
+            let _ = egl.destroy_context(display, context);
+        };
 
-        let wl_egl = WaylandEglLib::load()?;
         // SAFETY: Caller guarantees `wl_surface` is a live `wl_surface*`.
         let raw_window =
             unsafe { (wl_egl.create)(wl_surface, width.max(1) as c_int, height.max(1) as c_int) };
-        let wl_window = NonNull::new(raw_window)
-            .ok_or_else(|| VideoError::Render("wl_egl_window_create returned null".into()))?;
+        let Some(wl_window) = NonNull::new(raw_window) else {
+            destroy_context();
+            return Err(VideoError::Render(
+                "wl_egl_window_create returned null".into(),
+            ));
+        };
         // SAFETY: `wl_window` is a live `wl_egl_window*` of the platform `display` belongs to.
         let surface = unsafe {
             egl.create_platform_window_surface(
@@ -210,6 +220,7 @@ impl EglWindow {
         .map_err(|e| {
             // SAFETY: `wl_window` was just created here and is not used afterwards.
             unsafe { (wl_egl.destroy)(wl_window.as_ptr()) };
+            destroy_context();
             render_err("eglCreatePlatformWindowSurface", &e)
         })?;
         Ok(Self {

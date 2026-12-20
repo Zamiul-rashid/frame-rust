@@ -164,7 +164,11 @@ fn mpv_volume(volume: f64) -> f64 {
 /// Linux media wallpaper view: a libmpv player drawing into the wallpaper window.
 ///
 /// Images, animated GIFs and videos all go through mpv (stills stay on screen forever, files
-/// loop). The view must be dropped before the window it was built for.
+/// loop).
+///
+/// **Window lifetime:** the view's render thread keeps raw pointers to the window's `wl_surface`
+/// and `wl_display`, so the view must be dropped before the window (or desktop host) it was built
+/// for. This is a documented contract, not enforced by the type system.
 pub struct MediaWallpaperView {
     player: VideoPlayer,
 }
