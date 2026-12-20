@@ -909,6 +909,16 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             for removed in &events.topology_diff.removed {
                 players.remove(removed);
             }
+            for updated in &events.topology_diff.updated {
+                if let (Some(player), Some(win)) = (
+                    players.get(&updated.device_name),
+                    host.windows()
+                        .iter()
+                        .find(|w| w.monitor().device_name == updated.device_name),
+                ) {
+                    player.resize(win.monitor().bounds.width(), win.monitor().bounds.height());
+                }
+            }
             for added in &events.topology_diff.added {
                 if let Some(win) = host
                     .windows()
