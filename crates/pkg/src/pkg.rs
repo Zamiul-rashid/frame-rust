@@ -215,6 +215,14 @@ fn validate_safe_relative_path(normalized: &str) -> Result<PathBuf> {
     if normalized.is_empty() {
         return Err(PkgError::UnsafeEntryPath(normalized.to_string()));
     }
+    // `Component::Prefix` only exists on Windows, so reject drive-letter paths (`C:/x`, `c:x`)
+    // explicitly to keep extraction safe on every OS.
+    let mut chars = normalized.chars();
+    if let (Some(first), Some(':')) = (chars.next(), chars.next())
+        && first.is_ascii_alphabetic()
+    {
+        return Err(PkgError::UnsafeEntryPath(normalized.to_string()));
+    }
     let rel = Path::new(normalized);
     let mut clean = PathBuf::new();
     for comp in rel.components() {
@@ -296,5 +304,6 @@ mod tests {
 
         assert!(validate_safe_relative_path("../escape.txt").is_err());
         assert!(validate_safe_relative_path("C:/windows/win.ini").is_err());
+        assert!(validate_safe_relative_path("c:relative.txt").is_err());
     }
 }
