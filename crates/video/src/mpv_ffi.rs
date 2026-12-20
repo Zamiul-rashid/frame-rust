@@ -112,6 +112,8 @@ impl std::fmt::Debug for MpvLibrary {
 }
 
 /// Builds the deterministic DLL search list for `libmpv-2.dll` / `mpv-2.dll`.
+///
+/// On Linux the list ends with the bare names `libmpv.so.2` then `libmpv.so`, which `dlopen` resolves via the system library path.
 #[must_use]
 pub fn candidate_mpv_dll_paths(explicit_override: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
@@ -135,6 +137,11 @@ pub fn candidate_mpv_dll_paths(explicit_override: Option<&Path>) -> Vec<PathBuf>
     paths.push(PathBuf::from("third_party/mpv/mpv-2.dll"));
     paths.push(PathBuf::from("libmpv-2.dll"));
     paths.push(PathBuf::from("mpv-2.dll"));
+    #[cfg(target_os = "linux")]
+    {
+        paths.push(PathBuf::from("libmpv.so.2"));
+        paths.push(PathBuf::from("libmpv.so"));
+    }
     paths
 }
 
@@ -503,6 +510,15 @@ mod tests {
                 .any(|p| p == Path::new("third_party/mpv/libmpv-2.dll"))
         );
         assert!(list.iter().any(|p| p == Path::new("mpv-2.dll")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn candidate_paths_end_with_linux_sonames() {
+        let list = candidate_mpv_dll_paths(None);
+        let n = list.len();
+        assert_eq!(list[n - 2], Path::new("libmpv.so.2"));
+        assert_eq!(list[n - 1], Path::new("libmpv.so"));
     }
 
     #[test]
