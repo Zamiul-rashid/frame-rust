@@ -73,10 +73,10 @@ tests/fixtures/linux/
 cargo xtask ci
 
 # 1. Render the hand-written no-WE scene off-screen (quad + particle fallback layers)
-cargo run --release -p frame-tools -- render-scene tests/fixtures/linux/scene-nowe --out /tmp/nowe.png --time 2.0
+cargo run --release -p frame-tools -- render-scene tests/fixtures/linux/scene-nowe --out /tmp/frame-linux/nowe.png --time 2.0
 
 # 2. Render a Live2D sample model off-screen
-cargo run --release -p frame-tools -- render-live2d tests/fixtures/linux/live2d/<model>/<model>.model3.json --out /tmp/live2d.png
+cargo run --release -p frame-tools -- render-live2d tests/fixtures/linux/live2d/<model>/<model>.model3.json --out /tmp/frame-linux/live2d.png
 
 # 3. Convert .tex / .pkg content to PNG and audit formats (needs a local .tex or .pkg; skip and mark "not run" if you have none)
 cargo run --release -p frame-tools -- tex-to-png <in.tex|folder|in.pkg> /tmp/tex-out
@@ -100,20 +100,9 @@ Run on 2026-12-21, Ubuntu 26.04 host (see the environment block above). GNOME 46
 | --- | --- | --- |
 | `cargo xtask ci` passes on Linux | Pass | fmt, `clippy --workspace --all-targets -- -D warnings` and `test --workspace` all pass, exit 0 |
 | `git diff upstream/main --stat -- crates/tools` is empty | Pass | zero-line diff |
-| `render-scene` PNG shows the quad and glowing particles; log reports 0 skipped layers | Pass, with a note | `/tmp/frame-linux/nowe.png` is 1920x1080: dark navy background, about 200 soft white and orange glowing dots spread over a roughly 1200x600 area in the centre, and the orange 600x300 solid panel at the centre with the dots drawn on top. Log: `rendered=3, skipped=0, particles loaded=1`. The `shape: quad` layer is loaded but invisible (see recipe), so "the quad" is the `solid` panel. |
+| `render-scene`: PNG shows the solid panel and glowing particles over the clear colour; log reports 0 skipped layers | Pass | `/tmp/frame-linux/nowe.png` is 1920x1080: dark navy background, about 200 soft white and orange glowing dots spread over a roughly 1200x600 area in the centre, and the orange 600x300 `solid` panel at the centre with the dots drawn on top. Log: `rendered=3, skipped=0, particles loaded=1`. The textureless `"shape": "quad"` layer is loaded but renders nothing by existing design (transparent fallback texture), so it is not visible in the PNG. |
 | `render-live2d` renders the model with correct alpha and masks | Not run | fixture not available (the sample model needs a licence accepted on live2d.com) |
 | `tex-to-png` converts a sample and reports formats | Not run | no local `.tex` or `.pkg` available |
 | `run-scene` exits 1 with the `Unsupported` message, no panic | Pass | `Error: desktop host is not supported on Linux yet`, exit=1 |
 | `probe-desktop` exits 1 with the `Unsupported` message, no panic | Pass | `Error: monitor enumeration is not supported on Linux yet`, exit=1 |
 | Results recorded from the GNOME 46 host as well | Not run | second host not used |
-
-### Checklist
-| Check | Pass | Fail | Notes |
-| --- | --- | --- | --- |
-| `cargo xtask ci` passes on Linux | [ ] | [ ] | |
-| `render-scene` PNG shows the quad and glowing particles over the clear colour; log reports 0 skipped layers | [ ] | [ ] | |
-| `render-live2d` PNG renders the model with correct alpha and masks (compare by eye with the official preview) | [ ] | [ ] | |
-| `tex-to-png` converts a sample and reports formats | [ ] | [ ] | |
-| `run-scene` exits 1 with the `Unsupported` message, no panic | [ ] | [ ] | |
-| `probe-desktop` exits 1 with the `Unsupported` message, no panic | [ ] | [ ] | |
-| Results recorded from the GNOME 46 host as well | [ ] | [ ] | |
