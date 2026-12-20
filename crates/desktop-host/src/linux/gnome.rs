@@ -586,10 +586,10 @@ mod tests {
         assert!(cursor_snapshot_from_signal(0, 0, 0, &[]).is_none());
     }
 
-    /// Manual check, run by `/tmp/frame-linux/s17/run-dbus-tests.sh` inside a private
+    /// Manual check, run by `linux/scripts/run-dbus-tests.sh` inside a private
     /// `dbus-run-session` bus with no service: the name has no owner.
     #[test]
-    #[ignore = "needs a private D-Bus session without the extension (see the s17 script)"]
+    #[ignore = "needs a private D-Bus session without the extension (see linux/scripts/run-dbus-tests.sh)"]
     fn missing_extension_is_reported_on_a_private_bus() {
         assert!(matches!(
             connect_gnome_backend(),
@@ -601,7 +601,7 @@ mod tests {
     /// `Version = 1`, accepts `Register()` and then emits `CursorMoved(1920, 540, 1)` repeatedly,
     /// unicast to the registered sender only.
     #[test]
-    #[ignore = "needs a private D-Bus session with the mock service (see the s17 script)"]
+    #[ignore = "needs a private D-Bus session with the mock service (see linux/scripts/run-dbus-tests.sh)"]
     fn receives_cursor_reports_from_the_service() {
         let backend = crate::linux::backend::create_backend(BackendKind::GnomeShell)
             .expect("connect to the mock service");
@@ -621,7 +621,7 @@ mod tests {
     /// Manual check: the mock refuses `Register()`, so the client must report the extension as
     /// unusable.
     #[test]
-    #[ignore = "needs a private D-Bus session with a mock that refuses Register (see the s17 script)"]
+    #[ignore = "needs a private D-Bus session with a mock that refuses Register (see linux/scripts/run-dbus-tests.sh)"]
     fn register_failure_is_reported() {
         assert!(matches!(
             connect_gnome_backend(),
@@ -631,7 +631,7 @@ mod tests {
 
     /// Manual check: the mock reports `Version = 2`, so the client must refuse it.
     #[test]
-    #[ignore = "needs a private D-Bus session with a version-2 mock service (see the s17 script)"]
+    #[ignore = "needs a private D-Bus session with a version-2 mock service (see linux/scripts/run-dbus-tests.sh)"]
     fn wrong_protocol_version_is_rejected() {
         assert!(matches!(
             connect_gnome_backend(),

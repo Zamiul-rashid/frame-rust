@@ -1074,6 +1074,7 @@ dependencies = [
 name = "frame-video"
 version = "2.3.2"
 dependencies = [
+ "frame-desktop-host",
  "khronos-egl",
  "libloading 0.9.1",
  "raw-window-handle",
