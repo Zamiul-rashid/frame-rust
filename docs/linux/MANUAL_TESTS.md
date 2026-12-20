@@ -114,18 +114,18 @@ Run on 2026-12-21, Ubuntu 26.04 host (see the environment block above). GNOME 46
 All of this runs in a throw-away headless GNOME Shell with its own session bus, runtime directory and Wayland display, so a live desktop session is never touched. The harness is `linux/scripts/headless-gnome.sh` (see its header); the test-only helper extension in `linux/scripts/test-helper-extension/` provides screenshots, the window list, monitor layout changes and extension toggles. **The helper uses GNOME's unsafe mode and is never shipped or installed anywhere else.**
 
 ### Safety rules
-- Use a **unique NAME per run**; it selects the state directory (`$FRAME_HEADLESS_ROOT/headless-NAME`, default `/tmp/frame-linux`) and the display `frame-NAME-0`.
+- Use a **unique NAME per run**; it selects the state directory (`$ROOT/headless-NAME`) and the display `frame-NAME-0`. `ROOT` is `$FRAME_HEADLESS_ROOT` if set, else `$XDG_RUNTIME_DIR/frame-headless`, else a fresh `mktemp -d`; the script creates it with mode 700 and refuses a root that is a symlink or is not owned by you with mode 700 (the test shell executes the extensions and mode files inside it, so it must not be writable by others). Never point it at `/tmp` itself or a shared directory.
 - Run every command that can open a Wayland or session-bus connection through `headless-gnome.sh run NAME -- CMD...` (it sets `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` explicitly). Use `env -u WAYLAND_DISPLAY -u DISPLAY` for commands that need no compositor.
 - `stop` kills only the recorded session PID (after checking that its command line names the display) and the processes whose environment carries that run's private `XDG_RUNTIME_DIR`. Never kill by name.
 
 ### Commands
 ```bash
 H=linux/scripts/headless-gnome.sh
-export FRAME_HEADLESS_ROOT=/tmp/frame-linux/run1
+ROOT=${FRAME_HEADLESS_ROOT:-$XDG_RUNTIME_DIR/frame-headless}   # the harness default; override with FRAME_HEADLESS_ROOT
 env -u WAYLAND_DISPLAY -u DISPLAY $H start a                       # 1 monitor 1920x1080, real extension + helper
 $H run a -- target/debug/frame-tools run-color --seconds 8
 $H helper a TabList                                                # JSON: windows, Alt-Tab list, running apps, monitors
-$H helper a Screenshot "'$FRAME_HEADLESS_ROOT/headless-a/shots/x.png'"
+$H helper a Screenshot "'$ROOT/headless-a/shots/x.png'"
 $H helper a SetLayout "'only:Meta-0'"                              # also 'all' and 'scale:1.5'
 $H helper a SetExtensionEnabled "'frame-rust@zamiul-rashid.github.io'" false
 $H stop a
@@ -134,7 +134,7 @@ $H stop a
 The helper methods take `gdbus` syntax, so strings need the inner single quotes shown above.
 
 ### Slice 2b results
-Run on 2026-12-21 on the Ubuntu 26.04 host (GNOME Shell 50.1, Intel ADL GT2 Mesa 26.2.4) in virtual monitors; GNOME 46 on the Ubuntu 24.04 host. Screenshots were viewed; they stay under `/tmp/frame-linux/t20root/` (not committed).
+Run on 2026-12-21 on the Ubuntu 26.04 host (GNOME Shell 50.1, Intel ADL GT2 Mesa 26.2.4) in virtual monitors; GNOME 46 on the Ubuntu 24.04 host. Screenshots were viewed; they stay under `/tmp/frame-linux/t20root/` (not committed; this run used `FRAME_HEADLESS_ROOT=/tmp/frame-linux/t20root`, a private directory created for it, before the default moved to `$XDG_RUNTIME_DIR/frame-headless`).
 
 | # | Check | Result | Evidence |
 | --- | --- | --- | --- |
