@@ -12,8 +12,13 @@
 #   headless-gnome.sh helper NAME METHOD [ARG...]   # call a test-helper method (gdbus syntax for ARGs)
 #   headless-gnome.sh stop   NAME
 #
-# NAME picks the state directory ($FRAME_HEADLESS_ROOT/headless-NAME, default /tmp/frame-linux) and the
-# Wayland display `frame-NAME-0`. Use a different NAME for every concurrent run.
+# NAME picks the state directory ($ROOT/headless-NAME) and the Wayland display `frame-NAME-0`. Use a
+# different NAME for every concurrent run.
+#
+# ROOT is private to the invoking user: $FRAME_HEADLESS_ROOT if set, else "$XDG_RUNTIME_DIR/frame-headless"
+# (a 0700 directory the user owns), else a fresh `mktemp -d`. The script creates ROOT with mode 700 and
+# refuses to run if ROOT is a symlink or is not owned by the current user with mode 700, because the
+# extensions and session-mode files in it are executed by the test shell.
 #
 # Safety: every command that can open a Wayland or session-bus connection must go through `run`
 # (or set WAYLAND_DISPLAY, XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS itself). `stop` only kills the
@@ -22,7 +27,13 @@
 
 set -euo pipefail
 
-ROOT="${FRAME_HEADLESS_ROOT:-/tmp/frame-linux}"
+if [[ -n "${FRAME_HEADLESS_ROOT:-}" ]]; then
+    ROOT="$FRAME_HEADLESS_ROOT"
+elif [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+    ROOT="$XDG_RUNTIME_DIR/frame-headless"
+else
+    ROOT="$(mktemp -d)"
+fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LINUX_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 EXT_UUID="frame-rust@zamiul-rashid.github.io"
@@ -32,6 +43,18 @@ HELPER_SRC="$SCRIPT_DIR/test-helper-extension/$HELPER_UUID"
 
 die() { echo "headless-gnome: $*" >&2; exit 1; }
 
+# Creates ROOT (mode 700) when missing and refuses anything that is not a private directory of ours.
+secure_root() {
+    [[ -L "$ROOT" ]] && die "$ROOT is a symlink; refusing to use it"
+    if [[ ! -e "$ROOT" ]]; then
+        [[ -d "$(dirname "$ROOT")" ]] || die "parent of $ROOT does not exist"
+        mkdir -m 700 "$ROOT" || die "cannot create $ROOT"
+    fi
+    [[ -d "$ROOT" ]] || die "$ROOT is not a directory"
+    [[ "$(stat -c '%u:%a' "$ROOT")" == "$(id -u):700" ]] ||
+        die "$ROOT must be owned by uid $(id -u) with mode 700 (found $(stat -c '%u:%a' "$ROOT"))"
+}
+
 need_name() {
     [[ -n "${1:-}" ]] || die "missing NAME"
     [[ "$1" =~ ^[A-Za-z0-9_]+$ ]] || die "NAME must match [A-Za-z0-9_]+"
@@ -39,6 +62,7 @@ need_name() {
 
 paths() {
     NAME="$1"
+    secure_root
     DIR="$ROOT/headless-$NAME"
     ENVDIR="$DIR/env"
     DISPLAY_NAME="frame-$NAME-0"
@@ -72,8 +96,10 @@ bus_address() {
 in_session() {
     local addr
     addr="$(bus_address)" || die "no running session for $NAME (start it first)"
+    # The client gets a throw-away HOME and an in-memory GSettings backend, never the live ones.
     env -u DISPLAY WAYLAND_DISPLAY="$DISPLAY_NAME" XDG_RUNTIME_DIR="$RUNTIME" \
-        DBUS_SESSION_BUS_ADDRESS="$addr" "$@"
+        DBUS_SESSION_BUS_ADDRESS="$addr" HOME="$ENVDIR/home" XDG_CONFIG_HOME="$ENVDIR/config" \
+        XDG_CACHE_HOME="$ENVDIR/cache" XDG_DATA_HOME="$ENVDIR/userdata" GSETTINGS_BACKEND=memory "$@"
 }
 
 cmd_start() {
@@ -96,7 +122,11 @@ cmd_start() {
     command -v gnome-shell >/dev/null || die "gnome-shell not found"
     [[ -d "$EXT_SRC" ]] || die "extension source missing: $EXT_SRC"
 
-    rm -rf "$ENVDIR"
+    # Only ever delete the env directory of this run, inside the verified private root.
+    [[ ! -L "$DIR" && ! -L "$ENVDIR" ]] || die "$DIR or $ENVDIR is a symlink; refusing"
+    [[ "$ENVDIR" == "$ROOT"/headless-*/env ]] || die "unexpected env directory $ENVDIR"
+    rm -rf -- "$ENVDIR"
+    mkdir -p -m 700 "$DIR"
     mkdir -p "$ENVDIR"/{home,config,userdata,cache,runtime} \
         "$ENVDIR/data/gnome-shell/modes" "$ENVDIR/data/gnome-shell/extensions" "$DIR/shots" "$DIR/logs"
     chmod 700 "$RUNTIME"
