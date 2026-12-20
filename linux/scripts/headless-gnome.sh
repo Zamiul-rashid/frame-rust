@@ -16,7 +16,9 @@
 # different NAME for every concurrent run.
 #
 # ROOT is private to the invoking user: $FRAME_HEADLESS_ROOT if set, else "$XDG_RUNTIME_DIR/frame-headless"
-# (a 0700 directory the user owns), else a fresh `mktemp -d`. The script creates ROOT with mode 700 and
+# (a 0700 directory the user owns); with neither set the script refuses to run, so that `start`,
+# `run` and `stop` always agree on the directory. ROOT must be an absolute path. The script creates
+# ROOT with mode 700 and
 # refuses to run if ROOT is a symlink or is not owned by the current user with mode 700, because the
 # extensions and session-mode files in it are executed by the test shell.
 #
@@ -32,7 +34,12 @@ if [[ -n "${FRAME_HEADLESS_ROOT:-}" ]]; then
 elif [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
     ROOT="$XDG_RUNTIME_DIR/frame-headless"
 else
-    ROOT="$(mktemp -d)"
+    echo "headless-gnome: set FRAME_HEADLESS_ROOT (or XDG_RUNTIME_DIR) so that every command finds the same session directory" >&2
+    exit 1
+fi
+if [[ "$ROOT" != /* ]]; then
+    echo "headless-gnome: the root directory must be an absolute path (got '$ROOT')" >&2
+    exit 1
 fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LINUX_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -58,6 +65,8 @@ secure_root() {
 need_name() {
     [[ -n "${1:-}" ]] || die "missing NAME"
     [[ "$1" =~ ^[A-Za-z0-9_]+$ ]] || die "NAME must match [A-Za-z0-9_]+"
+    # The Wayland socket path (inside the runtime dir) must stay under the 108-byte sun_path limit.
+    ((${#1} <= 24)) || die "NAME must be at most 24 characters"
 }
 
 paths() {
@@ -97,7 +106,10 @@ in_session() {
     local addr
     addr="$(bus_address)" || die "no running session for $NAME (start it first)"
     # The client gets a throw-away HOME and an in-memory GSettings backend, never the live ones.
-    env -u DISPLAY WAYLAND_DISPLAY="$DISPLAY_NAME" XDG_RUNTIME_DIR="$RUNTIME" \
+    # `WAYLAND_SOCKET` wins over `WAYLAND_DISPLAY` in libwayland, so an inherited one would reach the
+    # live compositor: always unset it.
+    env -u DISPLAY -u WAYLAND_SOCKET WAYLAND_DISPLAY="$DISPLAY_NAME" XDG_RUNTIME_DIR="$RUNTIME" \
+        XDG_CURRENT_DESKTOP=GNOME \
         DBUS_SESSION_BUS_ADDRESS="$addr" HOME="$ENVDIR/home" XDG_CONFIG_HOME="$ENVDIR/config" \
         XDG_CACHE_HOME="$ENVDIR/cache" XDG_DATA_HOME="$ENVDIR/userdata" GSETTINGS_BACKEND=memory "$@"
 }

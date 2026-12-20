@@ -28,6 +28,11 @@ const STATE_TYPE = '(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})';
 
 export default class FrameRustTestHelper extends Extension {
     enable() {
+        // Defence in depth: unsafe mode only inside the isolated sessions of headless-gnome.sh.
+        if (!Main.sessionMode.currentMode.startsWith('frame-headless-')) {
+            console.warn('frame-rust test helper: not a frame-headless-* session, staying disabled');
+            return;
+        }
         global.context.unsafe_mode = true;
         this._dbus = Gio.DBusExportedObject.wrapJSObject(XML, this);
         this._dbus.export(Gio.DBus.session, PATH);
