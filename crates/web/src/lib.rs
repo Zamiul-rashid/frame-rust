@@ -2,15 +2,21 @@
 
 pub mod error;
 pub mod host;
+#[cfg(target_os = "linux")]
+mod linux;
 pub mod media_host;
 pub mod protocol;
 pub mod shim;
 
 pub use error::{Result, WebError};
-pub use host::{WebIpcMessage, WebWallpaperConfig, WebWallpaperView, resolve_web_wallpaper_input};
-pub use media_host::{
-    MEDIA_PROTOCOL_SCHEME, MediaWallpaperConfig, MediaWallpaperView, is_image_media_path,
-};
+#[cfg(windows)]
+pub use host::WebWallpaperView;
+pub use host::{WebIpcMessage, WebWallpaperConfig, resolve_web_wallpaper_input};
+#[cfg(target_os = "linux")]
+pub use linux::{MediaWallpaperView, WebWallpaperView};
+#[cfg(windows)]
+pub use media_host::MediaWallpaperView;
+pub use media_host::{MEDIA_PROTOCOL_SCHEME, MediaWallpaperConfig, is_image_media_path};
 pub use protocol::{WALLPAPER_PROTOCOL_SCHEME, build_entry_url};
 pub use shim::{MediaPlaybackState, MediaPropertiesEvent, MediaThumbnailEvent, MediaTimelineEvent};
 

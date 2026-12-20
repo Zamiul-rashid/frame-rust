@@ -1,20 +1,28 @@
 //! Per-monitor WebView2 wallpaper host powered by `wry` (`build_as_child`).
 
+#[cfg(windows)]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::sync::{Arc, Mutex};
 
 use frame_scene::WallpaperProject;
+#[cfg(windows)]
 use raw_window_handle::HasWindowHandle;
+#[cfg(windows)]
 use serde_json::Value;
+#[cfg(windows)]
 use wry::dpi::{PhysicalPosition, PhysicalSize};
+#[cfg(windows)]
 use wry::{
     MemoryUsageLevel, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
     WebViewExtWindows,
 };
 
 use crate::error::{Result, WebError};
+#[cfg(windows)]
 use crate::protocol::{WALLPAPER_PROTOCOL_SCHEME, build_entry_url, serve_local_asset};
+#[cfg(windows)]
 use crate::shim::{
     MediaPlaybackState, MediaPropertiesEvent, MediaThumbnailEvent, MediaTimelineEvent,
     build_apply_general_properties_js, build_apply_user_properties_js, build_audio_dispatch_js,
@@ -69,6 +77,7 @@ pub struct WebWallpaperConfig {
     pub high_perf_gpu: bool,
 }
 
+#[cfg(windows)]
 /// Hosted WebView2 child view rendering a Wallpaper Engine HTML/JS wallpaper inside a monitor HWND.
 pub struct WebWallpaperView {
     // Field declaration order matters: drop `webview` before `_web_context`.
@@ -84,6 +93,7 @@ pub struct WebWallpaperView {
     random_counter: usize,
 }
 
+#[cfg(windows)]
 fn web_wallpaper_data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -91,6 +101,7 @@ fn web_wallpaper_data_dir() -> PathBuf {
     base.join("frame-rust").join("webview-wallpaper")
 }
 
+#[cfg(windows)]
 impl WebWallpaperView {
     /// Builds and attaches a child WebView2 instance to `parent_window` (e.g. `WallpaperWindow`).
     pub fn build_for_window<W: HasWindowHandle>(
