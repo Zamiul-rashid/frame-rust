@@ -55,6 +55,19 @@ const BACKEND_OPTIONS: [(&str, &str); 3] = [
     ("dither-depth", "no"),
 ];
 
+/// First libmpv client API major version whose `mpv_opengl_init_params` has exactly two fields.
+///
+/// mpv 0.34.x (client API 1.109) still declared a third, deprecated `extra_exts` field that libmpv
+/// reads; mpv 0.35.0 (client API 2.0) removed it, which is the layout declared in `mpv_ffi`. The
+/// loader already rejects other majors, so this guard documents and enforces the requirement of
+/// the render path itself.
+const MIN_RENDER_API_MAJOR: u64 = 2;
+
+/// Returns `true` when a libmpv with this client API version can take our render parameters.
+fn render_api_version_supported(major: u64, _minor: u64) -> bool {
+    major >= MIN_RENDER_API_MAJOR
+}
+
 /// Extracts the `wl_display*` and `wl_surface*` from raw window handles.
 fn wayland_pointers<W>(window: &W) -> Result<(*mut c_void, *mut c_void)>
 where
@@ -92,6 +105,10 @@ pub(crate) unsafe fn attach<W>(
 where
     W: HasWindowHandle + HasDisplayHandle + ?Sized,
 {
+    let (api_major, api_minor) = lib.api_version();
+    if !render_api_version_supported(api_major, api_minor) {
+        return Err(VideoError::Unsupported("libmpv older than client API 2.0"));
+    }
     if lib.render_api().is_none() {
         return Err(VideoError::Unsupported("libmpv render API"));
     }
@@ -132,6 +149,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_api_needs_client_api_two() {
+        assert!(!render_api_version_supported(1, 109));
+        assert!(render_api_version_supported(2, 0));
+        assert!(render_api_version_supported(2, 7));
+    }
 
     #[test]
     fn backend_options_select_the_render_api_vo_and_safe_hwdec() {
