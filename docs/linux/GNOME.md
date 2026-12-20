@@ -1,0 +1,114 @@
+# frame-rust on GNOME (Wayland)
+
+frame-rust renders live wallpapers behind all windows on every monitor of a GNOME Shell session
+on Wayland. GNOME's compositor (Mutter) has no `wlr-layer-shell`, so frame-rust uses two parts:
+
+- the **worker** (`frame-tools run-color`, `run-scene`, `run-live2d`), which opens one ordinary
+  Wayland window per monitor and draws into it with Vulkan;
+- a small **GNOME Shell extension** (`linux/gnome-shell-extension/frame-rust@zamiul-rashid.github.io`)
+  that moves those windows behind everything, hides them from Alt-Tab, the overview and the dash,
+  and tells the worker where the cursor and the monitors are.
+
+Without the extension the worker refuses to start (it would otherwise show up as a normal window).
+
+## Prerequisites
+
+- Ubuntu 26.04 (GNOME Shell 50) on Wayland is the primary target. GNOME 46 (Ubuntu 24.04) is the
+  floor and works with documented limits. GNOME 47–49 are declared in the extension metadata but
+  untested. X11 sessions are out of scope.
+- A Vulkan-capable GPU and driver (`vulkaninfo --summary` lists a device).
+- The `gnome-extensions` tool (package `gnome-shell`, normally preinstalled).
+- To build from source: see `AGENTS.md` section 8 (`libwayland-dev` is needed for the Wayland client).
+
+## Install the extension
+
+From the repository root:
+
+```bash
+gnome-extensions pack linux/gnome-shell-extension/frame-rust@zamiul-rashid.github.io
+gnome-extensions install --force frame-rust@zamiul-rashid.github.io.shell-extension.zip
+```
+
+Then **log out and log back in**. On Wayland the shell cannot load a newly installed extension
+into a running session. After logging in:
+
+```bash
+gnome-extensions enable frame-rust@zamiul-rashid.github.io
+gnome-extensions info frame-rust@zamiul-rashid.github.io   # State: ACTIVE
+```
+
+The extension is enabled in the `user` and `unlock-dialog` session modes (see "Owner questions").
+
+## Run a wallpaper
+
+```bash
+cargo run -p frame-tools --release -- run-color --seconds 30
+cargo run -p frame-tools --release -- run-scene <scene folder or .pkg>
+```
+
+`run-live2d` works the same way. The worker starts one window per monitor and stops cleanly on
+Ctrl-C. Press Ctrl-C (or close the terminal) to remove the wallpaper.
+
+### What the worker and the extension do (and why they register)
+
+1. The worker checks that the extension owns `io.github.frame_rust.Wallpaper` on the session bus
+   and speaks protocol version 1. If not, it exits with `GnomeExtensionMissing` **before** creating
+   any window.
+2. It calls `Register()` on `io.github.frame_rust.Wallpaper1`. The extension then adopts only
+   windows that belong to a registered worker process (it binds the window's process ID to the
+   caller). **Why:** any other program can set the same app id and title, and without this check it
+   could make the extension pin, resize or hide an arbitrary window.
+3. The extension sends `CursorMoved` (at most 30 per second) and `MonitorsChanged` **only** to
+   registered workers, not to every program on the session bus. No cursor reports are sent while
+   the screen is locked.
+4. The worker keeps the same D-Bus connection for its whole life, since the registration belongs
+   to that connection. When the worker exits, the registration goes away.
+
+Wallpaper clicks are received but ignored, as on Windows.
+
+## Uninstall
+
+```bash
+gnome-extensions disable frame-rust@zamiul-rashid.github.io
+gnome-extensions uninstall frame-rust@zamiul-rashid.github.io
+```
+
+Log out and in to unload it from a running session.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `frame-rust GNOME Shell extension is not installed or not enabled: see docs/linux/GNOME.md` (`GnomeExtensionMissing`) | The extension is not installed, not enabled, was installed after the session started (log out and in), runs a different protocol version, or the worker could not call `Register()`. Check `gnome-extensions info frame-rust@zamiul-rashid.github.io` and `journalctl --user -b /usr/bin/gnome-shell`. |
+| A normal window titled `frame-rust-wallpaper@<monitor>` appears and stays in the window list | The extension is off or did not adopt the window (for example, it is not registered). Stop the worker, enable the extension, and run it again. |
+| `Wayland error: ...` on start | No reachable Wayland display. frame-rust needs `WAYLAND_DISPLAY` from a GNOME Wayland session; X11 sessions are not supported. |
+| `this Wayland compositor is not supported on Linux yet` | `XDG_CURRENT_DESKTOP` does not contain `GNOME`. Only GNOME is supported in this slice. |
+| `span mode is not supported on Linux yet` | `span_all_monitors` is not available yet; run one wallpaper per monitor. |
+
+## Known limits
+
+- The wallpaper is **hidden in the Activities overview**, which shows the default GNOME background.
+- The GNOME **desktop right-click menu is lost**, because the wallpaper window sits where the
+  background normally receives clicks.
+- **GNOME 46:** `Meta.Window.set_type` does not exist, so the extension moves the window actor
+  into the shell's background group and patches the app list. This leaves a 32 px strip at the
+  top of the wallpaper, and it depends on shell internals that may change.
+- **Desktop icons and the dock:** the ordering against Ubuntu's desktop icons (DING) and the
+  Ubuntu Dock is verified only with a stand-in window, not with the real extensions. Report any
+  icons that end up behind the wallpaper.
+- GNOME 47–49 are untested. NVIDIA and real KMS (non-virtual) outputs are untested.
+- Pause states are always "active" for now; fullscreen, battery and lock-screen pausing arrive
+  in a later slice.
+
+## Owner questions
+
+- **Licence of the extension directory:** MIT is in `LICENSE` next to `extension.js`, pending the
+  owner's sign-off.
+- **extensions.gnome.org (EGO) submission:** the extension is written to be submittable (no
+  subprocesses, no unsafe mode, no eval), but nobody has submitted it. EGO requires a GPL-compatible
+  licence and a review that may question the `unlock-dialog` mode and the D-Bus name.
+- **`unlock-dialog` justification:** the extension declares `session-modes: ["user", "unlock-dialog"]`
+  so the wallpaper keeps running (and the windows stay pinned) while the lock screen is shown,
+  instead of the extension being disabled and the windows jumping into the normal window layer.
+  It sends no cursor reports while locked. If the owner prefers a stricter review profile,
+  drop `unlock-dialog` and accept the wallpaper disappearing on lock.
