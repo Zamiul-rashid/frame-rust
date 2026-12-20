@@ -25,6 +25,10 @@ pub enum DesktopHostError {
     AppEmbed(String),
     /// The named feature has no implementation on this operating system yet.
     Unsupported(&'static str),
+    /// The GNOME Shell extension that places wallpaper windows is not installed or not enabled.
+    GnomeExtensionMissing,
+    /// A Wayland connection, protocol or dispatch step failed.
+    Wayland(String),
 }
 
 impl fmt::Display for DesktopHostError {
@@ -45,6 +49,11 @@ impl fmt::Display for DesktopHostError {
             Self::InvalidWindowHandle(ctx) => write!(f, "Invalid window handle: {ctx}"),
             Self::AppEmbed(msg) => write!(f, "Application wallpaper error: {msg}"),
             Self::Unsupported(feature) => write!(f, "{feature} is not supported on Linux yet"),
+            Self::GnomeExtensionMissing => write!(
+                f,
+                "frame-rust GNOME Shell extension is not installed or not enabled: see docs/linux/GNOME.md"
+            ),
+            Self::Wayland(reason) => write!(f, "Wayland error: {reason}"),
         }
     }
 }
@@ -84,6 +93,22 @@ mod tests {
         assert_eq!(
             DesktopHostError::Unsupported("desktop host").to_string(),
             "desktop host is not supported on Linux yet"
+        );
+    }
+
+    #[test]
+    fn gnome_extension_missing_points_to_the_install_guide() {
+        assert_eq!(
+            DesktopHostError::GnomeExtensionMissing.to_string(),
+            "frame-rust GNOME Shell extension is not installed or not enabled: see docs/linux/GNOME.md"
+        );
+    }
+
+    #[test]
+    fn wayland_error_displays_the_reason() {
+        assert_eq!(
+            DesktopHostError::Wayland("no compositor".to_owned()).to_string(),
+            "Wayland error: no compositor"
         );
     }
 }
