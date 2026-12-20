@@ -136,6 +136,7 @@ Log out and in to unload it from a running session.
   Ubuntu Dock is verified only with a stand-in window, not with the real extensions. Report any
   icons that end up behind the wallpaper.
 - GNOME 47–49 are untested. NVIDIA and real KMS (non-virtual) outputs are untested.
+- While idle the worker wakes about 125 times per second (it waits for Wayland events in 8 ms slices so it never competes with the Vulkan presenter for the socket); a longer-slice wait is a known follow-up for power use.
 - Pause states are always "active" for now; fullscreen, battery and lock-screen pausing arrive
   in a later slice.
 

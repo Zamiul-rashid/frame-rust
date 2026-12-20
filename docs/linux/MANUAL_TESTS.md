@@ -41,12 +41,11 @@ Runtime, video slice only: `sudo apt install libmpv2`.
 ### Layout
 ```text
 tests/fixtures/linux/
-├── video/
+├── media/                                # slice 3, generated locally with mpv (see the slice 3 section)
 │   ├── loop-1080p.mp4
-│   └── loop-4k.mp4
-├── image/
-│   ├── still-4k.jpg
-│   └── anim.gif
+│   ├── loop-4k.mp4
+│   ├── anim.gif
+│   └── still.png
 ├── live2d/<model>/<model>.model3.json   # plus the model's textures/motions
 └── scene-nowe/
     ├── project.json
@@ -56,8 +55,7 @@ tests/fixtures/linux/
 ### Where to get them
 | Fixture | Source | Licence note |
 | --- | --- | --- |
-| `video/*.mp4` | [Pexels](https://www.pexels.com/videos/) or [Pixabay](https://pixabay.com/videos/) | Free licence; pick a short seamless loop, trim/re-encode locally (H.264 for 1080p, 4K source for `loop-4k`) |
-| `image/still-4k.jpg`, `image/anim.gif` | [Wallhaven](https://wallhaven.cc/) or [Unsplash](https://unsplash.com/) | Check each item's licence; local use only |
+| `media/*` | Generated locally with mpv's encoder (`mpv av://lavfi:testsrc2=... --o=... --ovc=...`, commands in the slice 3 section) | Ours (synthetic test pattern); never downloaded or committed |
 | `live2d/<model>/` | Live2D official sample models (Live2D Cubism SDK samples) | Free Material License — check its terms; this project uses the sample models locally only (never redistribute or commit) |
 | `scene-nowe/` | Written by hand from the `frame-scene` parser tests (see the scene-nowe recipe below) | Ours; still not committed |
 
@@ -146,7 +144,7 @@ Run on 2026-12-21 on the Ubuntu 26.04 host (GNOME Shell 50.1, Intel ADL GT2 Mesa
 | 6 | Disable then enable the extension while the worker runs | Pass | `run-scene` kept rendering (`rendered_frames=900` in 30.05 s). Disabled: window released (type `0`, 1920x1048, in the tab list). Re-enabled: type `1`, 1920x1080, hidden again, without restarting the worker (the worker re-registers on its own, see `docs/linux/GNOME.md`). `run-color` shows the same re-adoption. Screenshots `t6-disabled.png`, `t6-reenabled.png`. |
 | 7 | GNOME 46 (server0, Ubuntu 24.04, shell 46.0) | Pass with the known strip | extension only + python GTK client with the app id and title (it registers like the worker): adopted through the fallback, parent `Meta_BackgroundGroup`, `skip_taskbar` true, all workspaces, tab list empty, 0 running apps. Window height **1048** on a 1080p monitor: a 32 px strip of the default background is visible at the bottom (the screenshot was copied to `/tmp/frame-linux/t20root/t7-46.png`). The Python stand-in does not re-register after an extension restart, so it stayed a normal window then; the real worker re-registers. server0 was cleaned up. |
 
-### `Surface acquire error: Timeout` from `run-color` (found, fixed in `host.rs`)
+### `Surface acquire error: Timeout` from `run-color` (found; fixed by 19ab7a6)
 Before the fix, `run-color` printed `Render warning on Meta-0: Surface acquire error: Timeout` about once per second and only managed about 2-6 frame ticks per second (28 ticks in 15.4 s, 401 in 70.8 s). This is **not** tied to the window state:
 
 | Phase (one shell, one `run-color` run) | Seconds | Timeouts |
@@ -161,7 +159,7 @@ Before the fix, `run-color` printed `Render warning on Meta-0: Surface acquire e
 
 The warnings are 1.02 s apart (one blocked `vkAcquireNextImageKHR`, the swapchain timeout) in every phase, including while visible and when the extension is not involved. `run-scene` on the same shell, same host code and same extension has **0** timeouts and runs at 30 FPS (`rendered_frames=420`/14 s and `900`/30 s).
 
-Diagnosis (verified by an experiment on a throw-away copy of HEAD, not committed): `crates/desktop-host/src/linux/host.rs::wait_for_events` polls the shared Wayland socket and then calls `prepare_read()`/`read()` on it while the Vulkan WSI (Mesa) threads read the same `wl_display` and wait for presentation feedback and buffer release on their own queues. Replacing that wait with a plain `std::thread::sleep(timeout)` made the timeouts disappear (0 in 15 s) and the loop ran at 30 FPS (458 ticks in 15.07 s). A correct fix keeps the host from reading the socket while the WSI is mid-present (for example, wait with `poll` only and read inside the dispatch that also holds the queue), and belongs to the host/render owner. `run-scene` did not show the problem in any run (its loop differs; not investigated further). Wayland frame callbacks also stop while a window is fully covered (seen in the spike), which is expected and unrelated to these timeouts.
+Diagnosis (verified by an experiment on a throw-away copy of HEAD, not committed): `crates/desktop-host/src/linux/host.rs::wait_for_events` polls the shared Wayland socket and then calls `prepare_read()`/`read()` on it while the Vulkan WSI (Mesa) threads read the same `wl_display` and wait for presentation feedback and buffer release on their own queues. Replacing that wait with a plain `std::thread::sleep(timeout)` made the timeouts disappear (0 in 15 s) and the loop ran at 30 FPS (458 ticks in 15.07 s). The fix (19ab7a6) never blocks on the shared socket: `wait_for_events` sleeps in 8 ms slices and, after each, only does a non-blocking read, and `wait_configured` blocks in `poll` without holding the read guard. `run-scene` did not show the problem in any run (its loop differs; not investigated further). Wayland frame callbacks also stop while a window is fully covered (seen in the spike), which is expected and unrelated to these timeouts.
 
 ---
 
@@ -187,7 +185,7 @@ Run: `frame-tools run-video tests/fixtures/linux/media/loop-1080p.mp4 --seconds 
 | 3 | Pause (`set_paused`) | Pass | frame-tools has no runtime pause hook on Linux yet (pause states are always Active until slice 6), so a scratch `#[ignore]` test called `set_paused` through the real host. Two screenshots 10 s apart while paused are pixel-identical in the video area and not black (the last frame stays); the playing screenshot differs; after resume the frame changes again. CPU of the process (1080p30, one monitor, nvdec-copy): **10.7 % playing, 0.6 % paused** (one core = 100 %, 10 s windows). The GPU still renders nothing new while paused. |
 | 4 | Remove a monitor mid-playback (ApplyMonitorsConfig to Meta-0 only, 5 s in) | Pass | The run kept going, finished "cleanly", exit 0, 0 error/panic lines in the full `RUST_LOG=debug` log; the screenshot afterwards shows the single 1920x1080 monitor still playing. The host keeps the removed monitor's window alive until the next poll, so the player is dropped first. |
 | 5 | Start/stop 5x (`--seconds 2`, 2 monitors) | Pass | 5/5 exit 0, 2.55-2.76 s wall time each, 0 lines matching `error\|panick\|abort\|egl\|segfault\|fail`. Ctrl+C (SIGINT) also stops cleanly ("Stopped video wallpaper cleanly after 4.33s"). |
-| 6 | Software fallback | Pass | NVDEC hidden (bind-mounting `/dev/null` over `libnvcuvid`/`libcuda` in a private mount namespace) with and without `LIBVA_DRIVER_NAME=nonexistent`: `hwdec=no`, 30.07 fps, screenshot shows the pattern. `LIBVA_DRIVER_NAME=nonexistent` alone changes nothing on this machine: the NVIDIA GPU is picked first (`nvdec-copy`), VA-API is never tried. `--backend software` also gives `hwdec=no`. mpv's own log is not surfaced; the `hwdec=...` line printed 1.2 s after start is the record. |
+| 6 | Software fallback | Pass with caveats | NVDEC hidden (bind-mounting `/dev/null` over `libnvcuvid`/`libcuda` in a private mount namespace) with and without `LIBVA_DRIVER_NAME=nonexistent`: `hwdec=no`, 30.07 fps, screenshot shows the pattern. `LIBVA_DRIVER_NAME=nonexistent` alone changes nothing on this machine: the NVIDIA GPU is picked first (`nvdec-copy`), VA-API is never tried. `--backend software` also gives `hwdec=no`. mpv's own log is not surfaced; the `hwdec=...` line printed 1.2 s after start is the record. |
 | 7 | libmpv unavailable | Pass | With the library hidden (private mount namespace, `FRAME_MPV_DLL=/nonexistent`): exit 1, `Error: Media playback error: Could not load LGPL libmpv DLL ...` listing the searched paths including `libmpv.so.2` and `libmpv.so`, no panic. `run-video` falls back to the built-in media path when libmpv cannot be loaded and that path reports the error. The text still talks about `.dll` files (shared Windows wording, not changed). |
 | 8 | CPU for 1080p30 over 30 s (`/proc/<pid>/stat` utime+stime) | Done | see below |
 
@@ -203,3 +201,20 @@ Other decoders: `nvdec-copy` for the 1080p and 4K MP4 (4K: 30.0 fps). Intel VA-A
 The wallpaper keeps decoding and rendering while it is hidden (for example in the overview or covered by windows): pause/occlusion handling arrives in slice 6.
 
 **Fix and result.** `wait_for_events` now flushes, then sleeps in slices of at most 8 ms and does only a non-blocking read after each slice (returning early once events are queued), so it never polls or blocks on the shared socket. Re-run in the harness after the change: `run-color --seconds 15` on two monitors printed **0** `Surface acquire error` lines and ran 456 frame ticks in 15.08 s (30 FPS); `run-scene --seconds 15` rendered 450 frames in 15.03 s with 0 warnings; a 25 s `run-color` while monitor 2 was removed and re-added (`SetLayout only:Meta-0`, then `all`) detected both changes (one window, then two again, both adopted), 0 timeouts, 0 panics, 760 ticks.
+
+**Result after the fix (19ab7a6):** `run-color` runs at 30 FPS with 0 `Surface acquire error: Timeout` lines, and the EGL video path (slice 3) showed no stall in any run. Cost: about 125 idle wakeups per second from the 8 ms slices (a power note for an always-on worker, listed in the known limits of `GNOME.md`).
+
+### Final fix wave (headless runs after the review)
+
+Same isolated harness (`linux/scripts/headless-gnome.sh`), GNOME 50.1, every client command through `headless-gnome.sh run` (explicit `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, private bus, `WAYLAND_SOCKET` unset).
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Slice 3 row 6 caveats | Noted | VA-API (the common Intel/AMD path) never ran on this machine: NVDEC wins, there is no `iHD` driver, and forcing Mesa's EGL failed at `eglGetPlatformDisplay`. The software fallback was exercised by hiding NVDEC, not by a failing VA-API driver, and there is no fallback log line: the `hwdec=...` value in the stats line is the record. |
+| Video follows window size changes | Pass | Started at scale 1.0, `SetLayout scale:1.5` while `run-video` played: `preferred_scale(180)`, `set_destination(1280, 720)`, picture correct at 1.5 (the physical buffer stays 1920x1080 at fractional scale), back to `all` restores 1920x1080, exit clean. A forced window resize (`move_resize_frame` to 1600x900 through Eval) made the host report the window in `topology_diff.updated`, `run-video` called `resize`, and the EGL buffers were recreated at 1600x900 (`create_immed(..., 1600, 900, ...)` in `WAYLAND_DEBUG`). |
+| Focus after the last window is minimized | Pass | Before the fix (HEAD of the extension): minimizing the only normal window bounced straight back (`minimized` false after 3 s). After: `minimized` true, nothing focused, 3 s later. |
+| Switching to an empty workspace | Pass | After: workspace index stays 1, nothing focused. |
+| Compositor closes the wallpaper toplevel (2b Review Focus 5) | Pass | Eval `w.delete()` on the wallpaper window 5 s in: `run-video` and `run-color` both exit 0 after about 5.3 s with "Stopped ... cleanly" (the host reports `quit_requested`). |
+| Pause CPU test, committed | Pass | `cargo test -p frame-video paused_player_uses_little_cpu -- --ignored` (see its doc comment): 8.2 % playing, 1.0 % paused. |
+| D-Bus mock tests, committed | Pass | `dbus-run-session -- linux/scripts/run-dbus-tests.sh`: no service, Version 1 (cursor reports, drop 0.7 ms), refused `Register()`, Version 2 all `ok`. |
+| Missing libmpv wording | Pass | Linux message names `libmpv.so.2`, suggests `sudo apt install libmpv2`, lists only non-`.dll` locations. |

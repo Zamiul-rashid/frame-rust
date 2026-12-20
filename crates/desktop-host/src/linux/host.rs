@@ -6,7 +6,9 @@
 //! each first configure. [`DesktopHost::poll_events`] dispatches Wayland events, diffs the
 //! outputs against the host's own output-derived monitor cache (never against `window.monitor()`),
 //! maps the extension's cursor reports to snapshots, and reports `quit_requested` when a toplevel
-//! was closed or the connection died. [`DesktopHost::wait_for_events`] blocks on the Wayland fd.
+//! was closed or the connection died. [`DesktopHost::wait_for_events`] waits in short sleeps with
+//! non-blocking reads, never blocking on the shared socket, so it cannot starve the Vulkan
+//! presenter that reads the same `wl_display`.
 //! Wallpaper clicks are ignored (design D10) and every monitor is always [`PauseReason::Active`].
 
 use std::collections::HashMap;

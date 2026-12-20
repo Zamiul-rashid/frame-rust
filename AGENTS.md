@@ -114,6 +114,15 @@ If a red-zone change is genuinely needed (for example a real cross-platform bug 
 
 Ruled exceptions so far (pending owner sign-off), each a standalone commit and its own upstream PR: the `#[allow(clippy::...)]` lint allows in `render/src/{particles,puppet}.rs` and `video/src/mpv_ffi.rs`, and the `frame-pkg` drive-letter path check (`validate_safe_relative_path`).
 
+Further ruled amber exceptions from the Wayland/GNOME and video work (each pending owner sign-off, and each to be a standalone commit or PR section with a one-line reason):
+- `desktop-host/src/error.rs`: the new variants `GnomeExtensionMissing` and `Wayland(String)` exist on all OSes (no Windows code constructs them).
+- `video/src/player.rs`: additive `attach_to_window` (all OSes, forwards Win32 handles to the unchanged `attach_to_hwnd`), `resize` (no-op on Windows), a Linux `attach_to_hwnd` stub, and the Linux-only `render` field; the Windows `attach_to_hwnd` body is untouched (only a `#[cfg(windows)]` attribute above it).
+- `video/src/mpv_ffi.rs`: Linux-gated render-API symbols, parameter structs and handle helpers; `error_string` became `pub(crate)`.
+- `video/src/error.rs`: new variants `Unsupported` and `Render` on all OSes and a Linux sibling of the `LibraryNotFound` message (the Windows text is byte-identical); `video/Cargo.toml`: `raw-window-handle` in the all-platform dependencies, Linux-only `khronos-egl`.
+- `web/src/linux.rs` (a real Linux `MediaWallpaperView` on `frame-video`), `web/src/error.rs` (`Media` variant) and `web/Cargo.toml` (Linux-only `frame-video` dependency).
+- `frame-tools/src/main.rs`: four call-site edits and nothing else: three `VideoPlayer::attach_to_hwnd(.., win.hwnd_isize(), ..)` calls became `attach_to_window(.., win, w, h, ..)` and `run-video` calls `player.resize(..)` for updated windows (Windows `resize` is a no-op).
+- Green-zone widening in section 3 above: `linux/**` (packaging and the extension) instead of only `linux/gnome-shell-extension/**`.
+
 Never rename, reformat, reorder, or "clean up" existing code. No drive-by refactors.
 
 ---
@@ -134,7 +143,8 @@ change them if the owner asks.
 
 **P1. Same public names on every OS.** A platform crate exports the same type and function names
 on Linux that `frame-tools` already uses (`DesktopHost`, `WallpaperWindow`, `MonitorInfo`,
-`WasapiLoopbackCapture`, ...) with the same signatures. `frame-tools` compiles unchanged.
+`WasapiLoopbackCapture`, ...) with the same signatures. `frame-tools` compiles unchanged except for
+the call sites listed under the ruled exceptions in section 3.
 
 ```rust
 // crates/desktop-host/src/lib.rs
