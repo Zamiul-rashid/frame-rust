@@ -1,28 +1,57 @@
 //! Wayland connection and registry state for the Linux desktop host.
 //!
-//! [`WaylandState`] is the smithay-client-toolkit state holder every later protocol object
-//! (windows, seats, fractional scale) hangs off. [`connect`] opens the display named by
-//! `WAYLAND_DISPLAY` and runs the roundtrips that populate the output list.
+//! [`WaylandState`] is the smithay-client-toolkit state holder every protocol object
+//! (windows, fractional scale, viewports) hangs off. [`connect`] opens the display named by
+//! `WAYLAND_DISPLAY`, binds the globals the host needs and runs the roundtrips that populate
+//! the output list. The window-related handlers live in `window.rs`.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+
+use smithay_client_toolkit::compositor::CompositorState;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::{delegate_output, delegate_registry, registry_handlers};
+use wayland_client::backend::ObjectId;
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_output;
 use wayland_client::{Connection, EventQueue, QueueHandle};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
+use super::window::WindowShared;
 use crate::{DesktopHostError, Result};
 
 /// Dispatch state shared by all Wayland protocol handlers of the host.
 pub(crate) struct WaylandState {
     registry_state: RegistryState,
     output_state: OutputState,
+    pub(crate) compositor_state: CompositorState,
+    pub(crate) xdg_shell: XdgShell,
+    /// `wp_fractional_scale_manager_v1`, when the compositor offers it.
+    pub(crate) fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
+    /// `wp_viewporter`, when the compositor offers it.
+    pub(crate) viewporter: Option<WpViewporter>,
+    /// Per-window shared state keyed by `wl_surface` id; entries die with their window.
+    windows: HashMap<ObjectId, Weak<WindowShared>>,
 }
 
 impl WaylandState {
     /// Returns the tracked `wl_output` / `xdg_output` state.
     pub(crate) fn output_state(&self) -> &OutputState {
         &self.output_state
+    }
+
+    /// Registers a window's shared state so surface-keyed events can find it.
+    pub(crate) fn register_window(&mut self, surface: ObjectId, shared: &Arc<WindowShared>) {
+        self.windows.retain(|_, weak| weak.strong_count() > 0);
+        self.windows.insert(surface, Arc::downgrade(shared));
+    }
+
+    /// Looks up the shared state of the window that owns `surface`.
+    pub(crate) fn window_shared(&self, surface: &ObjectId) -> Option<Arc<WindowShared>> {
+        self.windows.get(surface).and_then(Weak::upgrade)
     }
 }
 
@@ -43,9 +72,21 @@ pub(crate) fn connect() -> Result<(Connection, EventQueue<WaylandState>, Wayland
         DesktopHostError::Wayland(format!("cannot read the Wayland registry: {err}"))
     })?;
     let qh = queue.handle();
+    let compositor_state = CompositorState::bind(&globals, &qh).map_err(|err| {
+        DesktopHostError::Wayland(format!("compositor lacks wl_compositor: {err}"))
+    })?;
+    let xdg_shell = XdgShell::bind(&globals, &qh)
+        .map_err(|err| DesktopHostError::Wayland(format!("compositor lacks xdg_wm_base: {err}")))?;
+    let fractional_scale_manager = globals.bind(&qh, 1..=1, ()).ok();
+    let viewporter = globals.bind(&qh, 1..=1, ()).ok();
     let mut state = WaylandState {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
+        compositor_state,
+        xdg_shell,
+        fractional_scale_manager,
+        viewporter,
+        windows: HashMap::new(),
     };
     for _ in 0..2 {
         queue
