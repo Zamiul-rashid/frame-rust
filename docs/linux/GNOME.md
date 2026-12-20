@@ -74,6 +74,21 @@ Ctrl-C. Press Ctrl-C (or close the terminal) to remove the wallpaper.
 
 Wallpaper clicks are received but ignored, as on Windows.
 
+## Video and image wallpapers
+
+```bash
+sudo apt install libmpv2      # runtime requirement, loaded at run time (libmpv.so.2)
+cargo run -p frame-tools --release -- run-video path/to/loop.mp4
+cargo run -p frame-tools --release -- run-video path/to/anim.gif
+cargo run -p frame-tools --release -- run-video path/to/picture.png --seconds 30
+```
+
+- Videos play through libmpv's render API into the wallpaper window (OpenGL on EGL). GIFs and still images go through the same player and loop or stay on screen.
+- `--monitor <connector>` plays on one monitor, `--scale fill|fit|stretch|center` picks the scaling, `--unmute` and `--volume` control audio (muted by default).
+- **Hardware decoding:** mpv is started with `hwdec=auto-safe`, so NVDEC or VA-API is used where the driver allows, otherwise it decodes in software and still plays. Check the `hwdec=...` value in the line printed after start (`nvdec-copy`, `vaapi-copy`, or `no`). `--backend software` forces software decoding. The other `--backend` values are Windows-only and ignored.
+- If `libmpv.so.2` cannot be loaded, `run-video` exits with status 1 and lists the places it searched. `FRAME_MPV_DLL=<path>` or `--mpv-dll <path>` points at a specific library.
+- Known limits: the GPU and decoder keep working while the wallpaper is hidden or covered (pausing on fullscreen, battery and lock arrives in a later slice); the 32 px GNOME 46 strip and the overview limits above apply; Intel VA-API was not tested on the development machine.
+
 ## Uninstall
 
 ```bash

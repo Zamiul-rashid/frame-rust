@@ -162,3 +162,42 @@ Run on 2026-12-21 on the Ubuntu 26.04 host (GNOME Shell 50.1, Intel ADL GT2 Mesa
 The warnings are 1.02 s apart (one blocked `vkAcquireNextImageKHR`, the swapchain timeout) in every phase, including while visible and when the extension is not involved. `run-scene` on the same shell, same host code and same extension has **0** timeouts and runs at 30 FPS (`rendered_frames=420`/14 s and `900`/30 s).
 
 Diagnosis (verified by an experiment on a throw-away copy of HEAD, not committed): `crates/desktop-host/src/linux/host.rs::wait_for_events` polls the shared Wayland socket and then calls `prepare_read()`/`read()` on it while the Vulkan WSI (Mesa) threads read the same `wl_display` and wait for presentation feedback and buffer release on their own queues. Replacing that wait with a plain `std::thread::sleep(timeout)` made the timeouts disappear (0 in 15 s) and the loop ran at 30 FPS (458 ticks in 15.07 s). A correct fix keeps the host from reading the socket while the WSI is mid-present (for example, wait with `poll` only and read inside the dispatch that also holds the queue), and belongs to the host/render owner. `run-scene` did not show the problem in any run (its loop differs; not investigated further). Wayland frame callbacks also stop while a window is fully covered (seen in the spike), which is expected and unrelated to these timeouts.
+
+---
+
+## Slice 3: video and image wallpapers (libmpv render API on EGL)
+
+Host: this machine (Ubuntu 26.04, GNOME Shell 50.1, mpv 0.41 / libmpv client API 2.5, Intel ADL GT2 + NVIDIA RTX 3050 Ti, driver 595.112.07). Everything ran in an isolated headless shell (`--virtual-monitor 1920x1080 --virtual-monitor 1280x720`, private D-Bus, the real extension plus the test-only screenshot helper), every client command with `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and the private bus address set explicitly. Fixtures are generated locally and never committed (`tests/fixtures/linux/media/`):
+
+```bash
+mpv --no-config av://lavfi:testsrc2=size=1920x1080:rate=30:duration=10 --o=loop-1080p.mp4 --ovc=libx264
+mpv --no-config av://lavfi:testsrc2=size=3840x2160:rate=30:duration=6 --o=loop-4k.mp4 --ovc=libx264 --ovcopts=preset=veryfast
+mpv --no-config av://lavfi:testsrc2=size=480x270:rate=10:duration=3 --o=anim.gif --ovc=gif --of=gif
+mpv --no-config av://lavfi:testsrc2=size=1920x1080:rate=1:duration=1 --frames=1 --o=still.png --ovc=png --of=image2
+```
+
+Run: `frame-tools run-video tests/fixtures/linux/media/loop-1080p.mp4 --seconds 10` (add `--monitor Meta-0` for one monitor, `--backend software` for software decode).
+
+### Slice 3 results
+
+| # | Check | Result | Evidence |
+| --- | --- | --- | --- |
+| 1 | `loop-1080p.mp4`, 10 s, two normal GTK windows open, 2 monitors | Pass | Screenshot: the test pattern fills both monitors under the panel and behind both normal windows; each monitor reports `vo=libmpv hwdec=nvdec-copy fps=30.1`; "Stopped video wallpaper cleanly", exit 0. |
+| 2 | GIF and PNG (built-in image path, 2 monitors) | Pass | GIF animates (upscaled 480x270 fills the screen), PNG shows the pattern; both "Stopped built-in media wallpaper cleanly". GIF and PNG decode in software (`hwdec-current = no`, no hardware codec for them). |
+| 3 | Pause (`set_paused`) | Pass | frame-tools has no runtime pause hook on Linux yet (pause states are always Active until slice 6), so a scratch `#[ignore]` test called `set_paused` through the real host. Two screenshots 10 s apart while paused are pixel-identical in the video area and not black (the last frame stays); the playing screenshot differs; after resume the frame changes again. CPU of the process (1080p30, one monitor, nvdec-copy): **10.7 % playing, 0.6 % paused** (one core = 100 %, 10 s windows). The GPU still renders nothing new while paused. |
+| 4 | Remove a monitor mid-playback (ApplyMonitorsConfig to Meta-0 only, 5 s in) | Pass | The run kept going, finished "cleanly", exit 0, 0 error/panic lines in the full `RUST_LOG=debug` log; the screenshot afterwards shows the single 1920x1080 monitor still playing. The host keeps the removed monitor's window alive until the next poll, so the player is dropped first. |
+| 5 | Start/stop 5x (`--seconds 2`, 2 monitors) | Pass | 5/5 exit 0, 2.55-2.76 s wall time each, 0 lines matching `error\|panick\|abort\|egl\|segfault\|fail`. Ctrl+C (SIGINT) also stops cleanly ("Stopped video wallpaper cleanly after 4.33s"). |
+| 6 | Software fallback | Pass | NVDEC hidden (bind-mounting `/dev/null` over `libnvcuvid`/`libcuda` in a private mount namespace) with and without `LIBVA_DRIVER_NAME=nonexistent`: `hwdec=no`, 30.07 fps, screenshot shows the pattern. `LIBVA_DRIVER_NAME=nonexistent` alone changes nothing on this machine: the NVIDIA GPU is picked first (`nvdec-copy`), VA-API is never tried. `--backend software` also gives `hwdec=no`. mpv's own log is not surfaced; the `hwdec=...` line printed 1.2 s after start is the record. |
+| 7 | libmpv unavailable | Pass | With the library hidden (private mount namespace, `FRAME_MPV_DLL=/nonexistent`): exit 1, `Error: Media playback error: Could not load LGPL libmpv DLL ...` listing the searched paths including `libmpv.so.2` and `libmpv.so`, no panic. `run-video` falls back to the built-in media path when libmpv cannot be loaded and that path reports the error. The text still talks about `.dll` files (shared Windows wording, not changed). |
+| 8 | CPU for 1080p30 over 30 s (`/proc/<pid>/stat` utime+stime) | Done | see below |
+
+CPU (percent of one core, whole `frame-tools` process incl. mpv threads, 30 s window):
+
+| Case | One monitor (`--monitor Meta-0`) | Two monitors (1080p + a 720p monitor, one player each) |
+| --- | --- | --- |
+| hwdec on (`auto-safe`, picked `nvdec-copy` on the NVIDIA GPU) | 10.6 % | 23.1 % |
+| hwdec off (`--backend software`, `hwdec=no`) | 20.3 % | 42.0 % |
+
+Other decoders: `nvdec-copy` for the 1080p and 4K MP4 (4K: 30.0 fps). Intel VA-API was **not** tested: `vainfo` and the Intel VA driver (`iHD`) are not installed here (only `radeonsi`), and forcing Mesa's EGL vendor made `eglGetPlatformDisplay(wayland)` fail ("One or more argument values are invalid", reported cleanly as `Video render backend error`), so the Mesa path was not usable in this headless setup.
+
+The wallpaper keeps decoding and rendering while it is hidden (for example in the overview or covered by windows): pause/occlusion handling arrives in slice 6.
