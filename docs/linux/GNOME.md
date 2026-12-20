@@ -103,7 +103,7 @@ Log out and in to unload it from a running session.
 | Symptom | Cause and fix |
 |---|---|
 | `frame-rust GNOME Shell extension is not installed or not enabled: see docs/linux/GNOME.md` (`GnomeExtensionMissing`) | The extension is not installed, not enabled, was installed after the session started (log out and in), runs a different protocol version, or the worker could not call `Register()`. Check `gnome-extensions info frame-rust@zamiul-rashid.github.io` and `journalctl --user -b /usr/bin/gnome-shell`. |
-| A normal window titled `frame-rust-wallpaper@<monitor>` appears and stays in the window list | The extension is off or did not adopt the window (for example, it is not registered). Stop the worker, enable the extension, and run it again. |
+| A normal window titled `frame-rust-wallpaper@<monitor>` is visible, in Alt-Tab or on the dash | The extension is off, was restarted and the worker has not re-registered yet, or it did not adopt the window (for example, it is not registered). Check `gnome-extensions info`, stop the worker, enable the extension, and run it again. |
 | `Wayland error: ...` on start | No reachable Wayland display. frame-rust needs `WAYLAND_DISPLAY` from a GNOME Wayland session; X11 sessions are not supported. |
 | `this Wayland compositor is not supported on Linux yet` | `XDG_CURRENT_DESKTOP` does not contain `GNOME`. Only GNOME is supported in this slice. |
 | `span mode is not supported on Linux yet` | `span_all_monitors` is not available yet; run one wallpaper per monitor. |
@@ -136,6 +136,7 @@ Log out and in to unload it from a running session.
   Ubuntu Dock is verified only with a stand-in window, not with the real extensions. Report any
   icons that end up behind the wallpaper.
 - GNOME 47–49 are untested. NVIDIA and real KMS (non-virtual) outputs are untested.
+- While idle the worker wakes about 125 times per second (it waits for Wayland events in 8 ms slices so it never competes with the Vulkan presenter for the socket); a longer-slice wait is a known follow-up for power use.
 - Pause states are always "active" for now; fullscreen, battery and lock-screen pausing arrive
   in a later slice.
 
