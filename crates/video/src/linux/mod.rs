@@ -16,7 +16,7 @@ pub(crate) use render::RenderThread;
 
 use crate::error::{Result, VideoError};
 use crate::mpv_ffi::{MpvHandle, MpvLibrary};
-use crate::player::VideoPlayerConfig;
+use crate::player::{MpvRenderBackend, VideoPlayerConfig};
 
 /// Pre-init mpv options shared with the Windows player (minimal RAM, CPU and startup latency).
 /// Each is non-fatal if an older libmpv rejects it.
@@ -46,14 +46,19 @@ const TUNING_OPTIONS: [(&str, &str); 23] = [
     ("dscale", "bilinear"),
 ];
 
-/// Backend options for the render API: `vo=libmpv` and VA-API/NVDEC decoding with EGL interop
-/// where the driver allows (`auto-safe`), otherwise software decode. The Windows-only
-/// `MpvRenderBackend` variants are ignored on Linux.
-const BACKEND_OPTIONS: [(&str, &str); 3] = [
-    ("vo", "libmpv"),
-    ("hwdec", "auto-safe"),
-    ("dither-depth", "no"),
-];
+/// Backend options for the render API: `vo=libmpv` and `dither-depth=no`. The hardware decoder is
+/// chosen by [`hwdec_for`].
+const BACKEND_OPTIONS: [(&str, &str); 2] = [("vo", "libmpv"), ("dither-depth", "no")];
+
+/// Returns the `hwdec` option: VA-API/NVDEC decoding with EGL interop where the driver allows
+/// (`auto-safe`, with a software fallback), or `no` for the `software` backend. The other
+/// Windows-only `MpvRenderBackend` variants (D3D11 modes) are ignored on Linux.
+const fn hwdec_for(backend: MpvRenderBackend) -> &'static str {
+    match backend {
+        MpvRenderBackend::SoftwareFallback => "no",
+        _ => "auto-safe",
+    }
+}
 
 /// First libmpv client API major version whose `mpv_opengl_init_params` has exactly two fields.
 ///
@@ -123,6 +128,7 @@ where
     for (opt, val) in BACKEND_OPTIONS {
         handle.set_option_string(opt, val)?;
     }
+    handle.set_option_string("hwdec", hwdec_for(config.backend))?;
     handle.set_option_string("loop-file", if config.loop_file { "inf" } else { "no" })?;
     handle.set_option_string("mute", if config.muted { "yes" } else { "no" })?;
     let scale = config.scale_mode.mpv_properties();
@@ -160,6 +166,12 @@ mod tests {
     #[test]
     fn backend_options_select_the_render_api_vo_and_safe_hwdec() {
         assert!(BACKEND_OPTIONS.contains(&("vo", "libmpv")));
-        assert!(BACKEND_OPTIONS.contains(&("hwdec", "auto-safe")));
+        assert_eq!(hwdec_for(MpvRenderBackend::default()), "auto-safe");
+        assert_eq!(hwdec_for(MpvRenderBackend::GpuD3d11), "auto-safe");
+    }
+
+    #[test]
+    fn software_backend_disables_hardware_decoding() {
+        assert_eq!(hwdec_for(MpvRenderBackend::SoftwareFallback), "no");
     }
 }
