@@ -4,31 +4,29 @@
 //! paths arrive with the Wayland slices), so every Windows-semantic type here is **uninhabited**
 //! (a private `std::convert::Infallible` field) and its constructor returns
 //! [`DesktopHostError::Unsupported`]. Method bodies are `match self.never {}`: no fake values
-//! exist, and the real Linux `DesktopHost` and `WallpaperWindow` replace these types later.
+//! exist, and the real Linux `DesktopHost` replaces these types later. `WallpaperWindow` is already real
+//! (see `window.rs`) but is only created by the host.
 //! Free functions return a neutral value or `Unsupported`; `enumerate_monitors` is real and reads
 //! the compositor's `wl_output` list.
 
 mod monitor;
 mod unsupported;
 mod wayland;
+mod window;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::ffi::c_void;
 
-use raw_window_handle::{
-    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
-};
-
 use crate::{
-    CursorSnapshot, DesktopHostConfig, DesktopHostError, EmbeddedWindowInspection, HostFrameEvents,
-    MonitorInfo, PauseReason, PixelRect, Result, SurfaceCompositionHint,
+    CursorSnapshot, DesktopHostConfig, DesktopHostError, HostFrameEvents, PauseReason, Result,
 };
 
 pub use monitor::enumerate_monitors;
 pub use unsupported::{
     DesktopHierarchySnapshot, EmbeddedAppWallpaper, Synthetic24h2Host, SystemTrayIcon,
 };
+pub use window::WallpaperWindow;
 
 /// Embedding strategy a Linux desktop host can use to place wallpaper windows behind the shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,84 +134,6 @@ impl DesktopHost {
     /// Drains pending events and reconciles monitor, cursor and pause state.
     pub fn poll_events(&mut self, check_pause_now: bool) -> Result<HostFrameEvents> {
         let _ = check_pause_now;
-        match self.never {}
-    }
-}
-
-/// Per-monitor wallpaper window. Uninhabited on Linux: no constructor succeeds.
-#[derive(Debug)]
-pub struct WallpaperWindow {
-    never: Infallible,
-}
-
-impl Drop for WallpaperWindow {
-    /// Never runs: the type is uninhabited. The impl keeps `drop(..)` meaningful to callers,
-    /// as on Windows where these types own OS resources.
-    fn drop(&mut self) {
-        match self.never {}
-    }
-}
-
-impl WallpaperWindow {
-    /// Always returns `Err(Unsupported("wallpaper window"))` until a Linux backend exists.
-    pub fn create_embedded(
-        monitor: MonitorInfo,
-        target: &DesktopEmbedTarget,
-        composition_hint: SurfaceCompositionHint,
-    ) -> Result<Self> {
-        Self::create_embedded_with_visibility(monitor, target, composition_hint, true)
-    }
-
-    /// Always returns `Err(Unsupported("wallpaper window"))` until a Linux backend exists.
-    pub fn create_embedded_with_visibility(
-        monitor: MonitorInfo,
-        target: &DesktopEmbedTarget,
-        composition_hint: SurfaceCompositionHint,
-        visible: bool,
-    ) -> Result<Self> {
-        let _ = (monitor, target, composition_hint, visible);
-        Err(DesktopHostError::Unsupported("wallpaper window"))
-    }
-
-    /// Returns the native window handle as `isize`.
-    #[must_use]
-    pub fn hwnd_isize(&self) -> isize {
-        match self.never {}
-    }
-
-    /// Returns the monitor metadata associated with this window.
-    #[must_use]
-    pub const fn monitor(&self) -> &MonitorInfo {
-        match self.never {}
-    }
-
-    /// Returns the window's bounds in parent coordinates.
-    #[must_use]
-    pub const fn local_rect(&self) -> PixelRect {
-        match self.never {}
-    }
-
-    /// Fills the window with a solid colour.
-    pub fn fill_solid_gdi(&self, r: u8, g: u8, b: u8) -> Result<()> {
-        let _ = (r, g, b);
-        match self.never {}
-    }
-
-    /// Reports live verification state of the embedded window.
-    #[must_use]
-    pub fn inspect_live_state(&self) -> EmbeddedWindowInspection {
-        match self.never {}
-    }
-}
-
-impl HasWindowHandle for WallpaperWindow {
-    fn window_handle(&self) -> std::result::Result<WindowHandle<'_>, HandleError> {
-        match self.never {}
-    }
-}
-
-impl HasDisplayHandle for WallpaperWindow {
-    fn display_handle(&self) -> std::result::Result<DisplayHandle<'_>, HandleError> {
         match self.never {}
     }
 }

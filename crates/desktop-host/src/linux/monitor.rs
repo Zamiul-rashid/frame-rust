@@ -7,7 +7,7 @@
 
 use smithay_client_toolkit::output::OutputInfo;
 
-use super::wayland;
+use super::wayland::{self, WaylandState};
 use crate::{MonitorInfo, PixelRect, Result};
 
 /// Scale denominator used by `wp_fractional_scale_v1`.
@@ -65,10 +65,6 @@ pub(crate) fn monitor_info_from_output(
 
 /// Returns the swapchain size for a logical surface size: `round(v * scale_120 / 120)`, at least 1.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by the wallpaper window module")
-)]
 pub(crate) fn buffer_size(logical_w: u32, logical_h: u32, scale_120: u32) -> (u32, u32) {
     let scale = |v: u32| scale_round(i64::from(v), scale_120).max(1) as u32;
     (scale(logical_w), scale(logical_h))
@@ -136,6 +132,11 @@ fn monitor_from_info(info: &OutputInfo, is_primary: bool) -> Option<MonitorInfo>
 /// Returns [`crate::DesktopHostError::Wayland`] when no Wayland display can be reached.
 pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
     let (_conn, _queue, state) = wayland::connect()?;
+    Ok(monitors_from_state(&state))
+}
+
+/// Maps every output the state knows about to a [`MonitorInfo`], in registry order.
+pub(crate) fn monitors_from_state(state: &WaylandState) -> Vec<MonitorInfo> {
     let output_state = state.output_state();
     let mut monitors = Vec::new();
     for output in output_state.outputs() {
@@ -151,7 +152,7 @@ pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
             ),
         }
     }
-    Ok(monitors)
+    monitors
 }
 
 #[cfg(test)]
