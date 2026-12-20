@@ -5,6 +5,9 @@
 // desktop, hides them from Alt-Tab / overview / dash, and exposes the cursor and the monitor
 // layout to the wallpaper worker over D-Bus (`io.github.frame_rust.Wallpaper1`).
 //
+// Only windows owned by a process that called `Register()` on the D-Bus interface are adopted, and
+// the cursor and layout signals are sent (unicast) to registered workers only.
+//
 // Two adoption paths:
 //  * `Meta.Window.set_type` exists (GNOME 50 verified): make the window a DESKTOP-type window.
 //  * Otherwise (GNOME 46): reparent the window actor into the shell background group, fake
@@ -29,10 +32,12 @@ const BUS_NAME = 'io.github.frame_rust.Wallpaper';
 const OBJECT_PATH = '/io/github/frame_rust/Wallpaper';
 const PROTOCOL_VERSION = 1;
 const CURSOR_MIN_INTERVAL_US = 33333; // <= 30 Hz
+const INTERFACE_NAME = 'io.github.frame_rust.Wallpaper1';
 
 const DBUS_XML = `<node>
   <interface name="io.github.frame_rust.Wallpaper1">
     <property name="Version" type="u" access="read"/>
+    <method name="Register"/>
     <method name="GetMonitors">
       <arg type="a(siiiidb)" direction="out" name="monitors"/>
     </method>
@@ -68,7 +73,8 @@ export default class FrameRustWallpaper extends Extension {
         this._useDesktopType = typeof Meta.Window.prototype.set_type === 'function';
         this._injections = new InjectionManager();
         this._watched = new Map();   // Meta.Window -> {ids: number[], adopted: object|null}
-        this._connectors = [];       // [{connector, x, y}] from org.gnome.Mutter.DisplayConfig
+        this._workers = new Map();    // unique bus name -> {pid, watchId}
+        this._cursorHandler = null;   // [tracker, id] while at least one worker is registered
         this._prevFocus = null;
         this._prevFocusId = 0;
         this._lowerSource = 0;
@@ -88,10 +94,6 @@ export default class FrameRustWallpaper extends Extension {
         this._connect(Main.layoutManager, 'monitors-changed', () => this._onMonitorsChanged());
         if (this._useDesktopType)
             this._connect(global.display, 'restacked', () => this._scheduleLower());
-        this._connectCursor();
-
-        this._refreshConnectors();
-
         // Windows that exist already (extension enabled after the worker started, or re-enabled
         // after the lock screen).
         for (const actor of global.get_window_actors())
@@ -112,6 +114,10 @@ export default class FrameRustWallpaper extends Extension {
         this._handlers = [];
 
         this._clearPrevFocus();
+        this._disconnectCursor();
+        for (const [, worker] of this._workers)
+            Gio.bus_unwatch_name(worker.watchId);
+        this._workers.clear();
         for (const key of ['_lowerSource', '_focusSource', '_cursorTimer']) {
             if (this[key])
                 GLib.source_remove(this[key]);
@@ -128,7 +134,6 @@ export default class FrameRustWallpaper extends Extension {
             Gio.bus_unown_name(this._busId);
             this._busId = 0;
         }
-        this._connectors = [];
     }
 
     // ---------------------------------------------------------------- D-Bus
@@ -140,47 +145,127 @@ export default class FrameRustWallpaper extends Extension {
             Gio.BusNameOwnerFlags.NONE, null, null);
     }
 
-    get Version() {
-        return PROTOCOL_VERSION;
-    }
-
-    GetMonitors() {
-        const rows = Main.layoutManager.monitors.map(m => [
-            this._connectorFor(m),
-            m.x, m.y, m.width, m.height,
-            global.display.get_monitor_scale(m.index),
-            m.index === Main.layoutManager.primaryIndex,
-        ]);
-        return new GLib.Variant('(a(siiiidb))', [rows]);
-    }
-
-    _connectorFor(monitor) {
-        const hit = this._connectors.find(c => c.x === monitor.x && c.y === monitor.y);
-        return hit ? hit.connector : '';
-    }
-
-    _refreshConnectors() {
-        Gio.DBus.session.call('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
-            'org.gnome.Mutter.DisplayConfig', 'GetCurrentState', null,
-            new GLib.VariantType(DISPLAY_CONFIG_STATE_TYPE), Gio.DBusCallFlags.NONE, -1, null,
-            (conn, res) => {
+    // Asks the shell's registry of workers to adopt windows of the caller's process. Resolving
+    // the caller's PID is asynchronous, so the reply is sent once the registration is complete.
+    RegisterAsync(_params, invocation) {
+        const sender = invocation.get_sender();
+        if (!sender) {
+            invocation.return_dbus_error('org.freedesktop.DBus.Error.Failed', 'no sender');
+            return;
+        }
+        Gio.DBus.session.call('org.freedesktop.DBus', '/org/freedesktop/DBus',
+            'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
+            new GLib.Variant('(s)', [sender]), new GLib.VariantType('(u)'),
+            Gio.DBusCallFlags.NONE, -1, null, (conn, res) => {
                 try {
-                    const [, , logical] = conn.call_finish(res).recursiveUnpack();
+                    const [pid] = conn.call_finish(res).deepUnpack();
                     if (!this._dbus)
-                        return; // disabled meanwhile
-                    // logical monitor: [x, y, scale, transform, primary, [[connector, ...]], props]
-                    this._connectors = logical.map(l => ({x: l[0], y: l[1], connector: l[5][0][0]}));
+                        throw new Error('extension disabled');
+                    this._addWorker(sender, pid);
+                    invocation.return_value(new GLib.Variant('()', []));
                 } catch (e) {
-                    console.warn(`frame-rust: DisplayConfig.GetCurrentState failed: ${e.message}`);
+                    invocation.return_dbus_error('org.freedesktop.DBus.Error.Failed',
+                        `registration failed: ${e.message}`);
                 }
             });
     }
 
+    _addWorker(name, pid) {
+        if (this._workers.has(name))
+            return;
+        const watchId = Gio.bus_watch_name_on_connection(Gio.DBus.session, name,
+            Gio.BusNameWatcherFlags.NONE, null, () => this._removeWorker(name));
+        this._workers.set(name, {pid, watchId});
+        this._syncCursor();
+        // The worker registers before it maps its windows, but a window may already be waiting.
+        for (const w of this._watched.keys())
+            this._check(w);
+    }
+
+    _removeWorker(name) {
+        const worker = this._workers.get(name);
+        if (!worker)
+            return;
+        this._workers.delete(name);
+        Gio.bus_unwatch_name(worker.watchId);
+        this._syncCursor();
+    }
+
+    _isRegisteredPid(pid) {
+        if (!pid)
+            return false;
+        for (const worker of this._workers.values()) {
+            if (worker.pid === pid)
+                return true;
+        }
+        return false;
+    }
+
+    get Version() {
+        return PROTOCOL_VERSION;
+    }
+
+    // Connector names are resolved fresh so a reply never carries an unknown connector.
+    GetMonitorsAsync(_params, invocation) {
+        this._fetchConnectors().then(connectors => {
+            const rows = [];
+            for (const m of Main.layoutManager.monitors) {
+                const connector = connectors.get(m.index);
+                if (!connector)
+                    throw new Error(`no connector for monitor ${m.index}`);
+                rows.push([connector, m.x, m.y, m.width, m.height,
+                    global.display.get_monitor_scale(m.index),
+                    m.index === Main.layoutManager.primaryIndex]);
+            }
+            invocation.return_value(new GLib.Variant('(a(siiiidb))', [rows]));
+        }).catch(e => {
+            invocation.return_dbus_error('org.freedesktop.DBus.Error.Failed', `${e.message}`);
+        });
+    }
+
+    // Maps monitor index -> connector using org.gnome.Mutter.DisplayConfig. Keyed by the index the
+    // shell itself reports for a connector, so mirrored monitors cannot collide.
+    _fetchConnectors() {
+        return new Promise((resolve, reject) => {
+            Gio.DBus.session.call('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+                'org.gnome.Mutter.DisplayConfig', 'GetCurrentState', null,
+                new GLib.VariantType(DISPLAY_CONFIG_STATE_TYPE), Gio.DBusCallFlags.NONE, -1, null,
+                (conn, res) => {
+                    try {
+                        const [, , logical] = conn.call_finish(res).recursiveUnpack();
+                        const monitorManager = global.backend.get_monitor_manager();
+                        const map = new Map();
+                        // logical monitor: [x, y, scale, transform, primary, [[connector, ...], ...], props]
+                        for (const l of logical) {
+                            for (const m of l[5]) {
+                                const index = monitorManager.get_monitor_for_connector(m[0]);
+                                if (index >= 0 && !map.has(index))
+                                    map.set(index, m[0]);
+                            }
+                        }
+                        resolve(map);
+                    } catch (e) {
+                        reject(e);
+                    }
+                });
+        });
+    }
+
+    _isLocked() {
+        return Boolean(Main.sessionMode.isLocked || Main.screenShield?.locked);
+    }
+
+    // Signals go to registered workers only (unicast), and never while the session is locked.
     _emit(name, signature, args) {
-        try {
-            this._dbus?.emit_signal(name, signature ? new GLib.Variant(signature, args) : null);
-        } catch (e) {
-            console.warn(`frame-rust: emitting ${name} failed: ${e.message}`);
+        if (this._workers.size === 0 || this._isLocked())
+            return;
+        const params = signature ? new GLib.Variant(signature, args) : null;
+        for (const worker of [...this._workers.keys()]) {
+            try {
+                Gio.DBus.session.emit_signal(worker, OBJECT_PATH, INTERFACE_NAME, name, params);
+            } catch (e) {
+                console.warn(`frame-rust: emitting ${name} failed: ${e.message}`);
+            }
         }
     }
 
@@ -190,16 +275,41 @@ export default class FrameRustWallpaper extends Extension {
     // move and, unlike `global.stage` `captured-event`, kept firing after the pointer had clicked
     // a Wayland client window (stage events went silent in the GNOME 50 headless tests).
     _connectCursor() {
+        if (this._cursorHandler)
+            return;
         // `Backend.get_cursor_tracker` appeared after GNOME 46, where the display accessor is used.
         const tracker = global.backend.get_cursor_tracker?.() ??
             Meta.CursorTracker.get_for_display(global.display);
-        this._connect(tracker, 'position-invalidated', () => {
+        const id = tracker.connect('position-invalidated', () => {
             const [x, y] = global.get_pointer();
             this._onMotion(x, y);
         });
+        this._cursorHandler = [tracker, id];
+    }
+
+    _disconnectCursor() {
+        if (this._cursorHandler) {
+            this._safeDisconnect(...this._cursorHandler);
+            this._cursorHandler = null;
+        }
+        if (this._cursorTimer) {
+            GLib.source_remove(this._cursorTimer);
+            this._cursorTimer = 0;
+        }
+        this._cursorPending = null;
+    }
+
+    // Cursor tracking only runs while at least one worker is registered.
+    _syncCursor() {
+        if (this._workers.size > 0)
+            this._connectCursor();
+        else
+            this._disconnectCursor();
     }
 
     _onMotion(x, y) {
+        if (this._isLocked())
+            return;
         const now = GLib.get_monotonic_time();
         if (now - this._cursorLast >= CURSOR_MIN_INTERVAL_US && !this._cursorTimer) {
             this._emitCursor(x, y, now);
@@ -276,6 +386,10 @@ export default class FrameRustWallpaper extends Extension {
         if (!entry || entry.adopted)
             return;
         if (!isWallpaperWindow(w) || !w.get_compositor_private())
+            return;
+        // Only windows of a registered worker process are ours; anyone else can set the same
+        // app id and title.
+        if (!this._isRegisteredPid(w.get_pid()))
             return;
         entry.adopted = this._adopt(w);
     }
@@ -395,16 +509,16 @@ export default class FrameRustWallpaper extends Extension {
         return this._adoptedStates().filter(st => st.desktopType);
     }
 
-    // Keep our window at the bottom of the DESKTOP layer, below other desktop-type windows
-    // (e.g. a desktop icons extension). Only acts when it is not already the lowest, which also
-    // keeps `lower()` from retriggering itself through `restacked`.
+    // Keep our window below other (foreign) desktop-type windows, e.g. a desktop icons extension.
+    // Only foreign windows are compared: our own wallpaper windows share the layer, and counting
+    // them would make every `lower()` retrigger `restacked` for the others forever.
     _lowerIfNeeded(st) {
-        const layerWindows = global.get_window_actors()
+        const foreign = global.get_window_actors()
             .map(a => a.meta_window)
-            .filter(x => x.get_window_type() === Meta.WindowType.DESKTOP);
-        if (layerWindows.length < 2)
+            .filter(x => x.get_window_type() === Meta.WindowType.DESKTOP && !isWallpaperWindow(x));
+        if (foreign.length === 0)
             return;
-        const sorted = global.display.sort_windows_by_stacking(layerWindows);
+        const sorted = global.display.sort_windows_by_stacking([st.w, ...foreign]);
         if (sorted[0] !== st.w)
             st.w.lower();
     }
@@ -462,7 +576,6 @@ export default class FrameRustWallpaper extends Extension {
     // ---------------------------------------------------------------- monitors
 
     _onMonitorsChanged() {
-        this._refreshConnectors();
         for (const st of this._adoptedStates())
             this._place(st);
         this._emit('MonitorsChanged', null, null);
