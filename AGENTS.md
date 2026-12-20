@@ -86,6 +86,7 @@ with a one-line reason.
   Currently: `DesktopHostConfig` and `HostFrameEvents` (from `host.rs`), `SurfaceCompositionHint` (from `embed.rs`),
   `TrayCommand` (from `tray.rs`), `EmbeddedWindowInspection` (from `window.rs`) and `AppWallpaperConfig` with its `impl` (from `app_embed.rs`).
 - `render/src/context.rs`: platform-dependent `Default` values (Vulkan on Linux instead of DX12).
+- `render/src/text.rs`: sibling `cfg(windows)` / `cfg(not(windows))` font-directory and fallback functions (Linux tries DejaVu Sans, Liberation Sans, Noto Sans).
 - `video/src/mpv_ffi.rs`: Linux library names in the candidate search list.
 - `frame-tools` and `frame-ui` entry points: crate-level gating only, when a whole crate
   or subcommand cannot exist on Linux yet.
@@ -103,6 +104,8 @@ with a one-line reason.
 
 If a red-zone change is genuinely needed (for example a real cross-platform bug in the renderer):
 **stop**. Raise it in the issue or as a separate, focused upstream PR, and do not bundle it into Linux work.
+
+Ruled exceptions so far, each a standalone commit and its own upstream PR: the `#[allow(clippy::...)]` lint allows in `render/src/{particles,puppet}.rs` and `video/src/mpv_ffi.rs`, and the `frame-pkg` drive-letter path check (`validate_safe_relative_path`).
 
 Never rename, reformat, reorder, or "clean up" existing code. No drive-by refactors.
 
