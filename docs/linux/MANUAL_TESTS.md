@@ -7,12 +7,12 @@ Execute these commands from a normal terminal in the repository root and record 
 ---
 
 ## Test Environment Metadata (Fill Per Run)
-- **Ubuntu Version** (`lsb_release -d`): _Fill on run_
-- **GNOME Shell** (`gnome-shell --version`): _Fill on run_
-- **Session type** (`echo $XDG_SESSION_TYPE`, expect `wayland`): _Fill on run_
-- **GPU(s) & Vulkan driver** (`vulkaninfo --summary`; note `deviceName`, `driverName`, `driverInfo`): _Fill on run_
-- **Monitor Topology** (count, resolutions, scale factors, arrangement): _Fill on run_
-- **libmpv version** (`dpkg -s libmpv2 | grep Version`; only needed from the video slice on): _Fill on run_
+- **Ubuntu Version** (`lsb_release -d`): _Fill on run_ (slice 1 run: Ubuntu 26.04.1 LTS)
+- **GNOME Shell** (`gnome-shell --version`): _Fill on run_ (slice 1 run: GNOME Shell 50.1)
+- **Session type** (`echo $XDG_SESSION_TYPE`, expect `wayland`): _Fill on run_ (slice 1 run: wayland)
+- **GPU(s) & Vulkan driver** (`vulkaninfo --summary`; note `deviceName`, `driverName`, `driverInfo`): _Fill on run_ (slice 1 run: Intel ADL GT2 / Mesa 26.2.4, NVIDIA RTX 3050 Ti Laptop / 595.112.07, llvmpipe; `render-scene` used the Intel GPU)
+- **Monitor Topology** (count, resolutions, scale factors, arrangement): _Fill on run_ (slice 1 run: 3 monitors, HDMI-1 3840x2160, DP-1 2160x3840 portrait, eDP-1 3072x1920; none used by the headless commands)
+- **libmpv version** (`dpkg -s libmpv2 | grep Version`; only needed from the video slice on): _Fill on run_ (slice 1 run: libmpv2 not installed, not needed)
 
 ### GNOME 46 test host
 Ubuntu 26.04 (GNOME Shell 50) is the primary target and GNOME 46 is the floor. A second machine (Ubuntu 24.04, GNOME Shell 46.0, AMD Vega) is used for the GNOME 46 floor checks. Record which host each result came from.
@@ -85,6 +85,27 @@ cargo run --release -p frame-tools -- tex-to-png <in.tex|folder|in.pkg> /tmp/tex
 cargo run -p frame-tools -- run-scene tests/fixtures/linux/scene-nowe; echo "exit=$?"
 cargo run -p frame-tools -- probe-desktop; echo "exit=$?"
 ```
+
+### scene-nowe recipe
+The fixture is a loose directory (no `.pkg`, no `.tex`):
+- `project.json`: `{ "title": ..., "type": "scene", "file": "scene.json" }`.
+- `scene.json`: `general.clearcolor` `0.05 0.08 0.2`, 1920x1080 `orthogonalprojection`, and three objects: a `"shape": "quad"` object, a `"solid": true` 600x300 panel (`"color": "0.9 0.4 0.1"`), and a particle object pointing at `particles/glow.json`.
+- `particles/glow.json`: a `boxrandom` emitter, `sprite` renderer, and a `material` whose texture (`particle/does_not_exist`) is absent, so the procedural `soft_radial_glow` fallback is used.
+- A `"shape": "quad"` layer with no texture draws with the transparent fallback and is invisible; the `solid` panel is what makes a coloured block show up.
+
+### Slice 1 results
+Run on 2026-12-21, Ubuntu 26.04 host (see the environment block above). GNOME 46 host: not run.
+
+| Check | Result | Notes |
+| --- | --- | --- |
+| `cargo xtask ci` passes on Linux | Pass | fmt, `clippy --workspace --all-targets -- -D warnings` and `test --workspace` all pass, exit 0 |
+| `git diff upstream/main --stat -- crates/tools` is empty | Pass | zero-line diff |
+| `render-scene` PNG shows the quad and glowing particles; log reports 0 skipped layers | Pass, with a note | `/tmp/frame-linux/nowe.png` is 1920x1080: dark navy background, about 200 soft white and orange glowing dots spread over a roughly 1200x600 area in the centre, and the orange 600x300 solid panel at the centre with the dots drawn on top. Log: `rendered=3, skipped=0, particles loaded=1`. The `shape: quad` layer is loaded but invisible (see recipe), so "the quad" is the `solid` panel. |
+| `render-live2d` renders the model with correct alpha and masks | Not run | fixture not available (the sample model needs a licence accepted on live2d.com) |
+| `tex-to-png` converts a sample and reports formats | Not run | no local `.tex` or `.pkg` available |
+| `run-scene` exits 1 with the `Unsupported` message, no panic | Pass | `Error: desktop host is not supported on Linux yet`, exit=1 |
+| `probe-desktop` exits 1 with the `Unsupported` message, no panic | Pass | `Error: monitor enumeration is not supported on Linux yet`, exit=1 |
+| Results recorded from the GNOME 46 host as well | Not run | second host not used |
 
 ### Checklist
 | Check | Pass | Fail | Notes |
