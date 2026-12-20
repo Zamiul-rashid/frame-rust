@@ -214,8 +214,11 @@ impl DesktopHost {
     /// destroyed.
     ///
     /// Every window is [`WallpaperWindow::sync`]ed after dispatch, so `win.monitor()` always
-    /// reflects the configured physical size. The `check_pause_now` flag is ignored: pause states
-    /// are constant.
+    /// reflects the configured physical size. A window whose configured physical size changed
+    /// (a new compositor configure or preferred scale, not necessarily an output change) is
+    /// reported in `topology_diff.updated` with its synced [`MonitorInfo`], so renderers can
+    /// resize; the host's output-derived monitor cache is not affected. The `check_pause_now`
+    /// flag is ignored: pause states are constant.
     ///
     /// # Errors
     ///
@@ -236,9 +239,18 @@ impl DesktopHost {
             tracing::warn!(error = %err, "the Wayland connection failed; requesting quit");
             self.connection_dead = true;
         }
+        let sizes_before: Vec<(String, (u32, u32))> = self
+            .windows
+            .iter()
+            .map(|w| (w.monitor().device_name.clone(), monitor_size(w.monitor())))
+            .collect();
         for window in &mut self.windows {
             window.sync();
         }
+        let resized = resized_monitors(
+            &sizes_before,
+            self.windows.iter().map(WallpaperWindow::monitor),
+        );
 
         let mut out = HostFrameEvents::default();
         let outputs_changed = self.state.take_outputs_dirty();
@@ -246,6 +258,7 @@ impl DesktopHost {
         if !self.connection_dead && (outputs_changed || layout_changed) {
             out.topology_diff = self.reconcile(layout_changed)?;
         }
+        merge_resized(&mut out.topology_diff, resized);
         out.cursor = self.refresh_cursor();
         out.pause_states = Arc::clone(&self.pause_states);
         out.quit_requested = quit_requested(
@@ -403,6 +416,45 @@ fn split_removed<T>(
     items
         .into_iter()
         .partition(|item| !removed.iter().any(|r| r == name(item)))
+}
+
+/// Returns a monitor's physical size in pixels.
+fn monitor_size(monitor: &MonitorInfo) -> (u32, u32) {
+    (monitor.bounds.width(), monitor.bounds.height())
+}
+
+/// Returns the monitors (from `after`) whose physical size differs from the `before` snapshot of
+/// the same connector. Monitors without a `before` entry are new and not reported.
+fn resized_monitors<'a>(
+    before: &[(String, (u32, u32))],
+    after: impl IntoIterator<Item = &'a MonitorInfo>,
+) -> Vec<MonitorInfo> {
+    after
+        .into_iter()
+        .filter(|monitor| {
+            before
+                .iter()
+                .find(|(name, _)| *name == monitor.device_name)
+                .is_some_and(|(_, size)| *size != monitor_size(monitor))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Adds `resized` monitors to `diff.updated` unless the diff already mentions their connector.
+fn merge_resized(diff: &mut MonitorTopologyDiff, resized: Vec<MonitorInfo>) {
+    for monitor in resized {
+        let known = |name: &String| *name == monitor.device_name;
+        let mentioned = diff.removed.iter().any(known)
+            || diff
+                .added
+                .iter()
+                .chain(&diff.updated)
+                .any(|m| m.device_name == monitor.device_name);
+        if !mentioned {
+            diff.updated.push(monitor);
+        }
+    }
 }
 
 /// Builds the constant pause map: every monitor is active.
@@ -591,6 +643,43 @@ mod tests {
         assert_eq!(retired, ["DP-2"]);
         let (kept, retired) = split_removed(vec!["DP-1"], &[], |w| w);
         assert_eq!((kept.len(), retired.len()), (1, 0));
+    }
+
+    #[test]
+    fn window_size_changes_are_reported_as_updates() {
+        let before = [
+            ("DP-1".to_owned(), (1920, 1080)),
+            ("DP-2".to_owned(), (1280, 720)),
+        ];
+        let after = [monitor("DP-1", 0, 1920), monitor("DP-2", 1920, 3200 + 640)];
+        let resized = resized_monitors(&before, &after);
+        let names: Vec<&str> = resized.iter().map(|m| m.device_name.as_str()).collect();
+        assert_eq!(names, ["DP-2"]);
+        // A connector without a before-entry is new and never reported here.
+        assert!(resized_monitors(&[], &after).is_empty());
+    }
+
+    #[test]
+    fn resized_windows_merge_into_the_diff_once() {
+        let mut diff = MonitorTopologyDiff {
+            updated: vec![monitor("DP-1", 0, 1920)],
+            removed: vec!["DP-3".to_owned()],
+            ..MonitorTopologyDiff::default()
+        };
+        merge_resized(
+            &mut diff,
+            vec![
+                monitor("DP-1", 0, 1920),
+                monitor("DP-2", 1920, 3840),
+                monitor("DP-3", 0, 1920),
+            ],
+        );
+        let names: Vec<&str> = diff
+            .updated
+            .iter()
+            .map(|m| m.device_name.as_str())
+            .collect();
+        assert_eq!(names, ["DP-1", "DP-2"]);
     }
 
     #[test]
