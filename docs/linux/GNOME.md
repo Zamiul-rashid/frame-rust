@@ -25,7 +25,7 @@ Without the extension the worker refuses to start (it would otherwise show up as
 From the repository root:
 
 ```bash
-gnome-extensions pack linux/gnome-shell-extension/frame-rust@zamiul-rashid.github.io
+gnome-extensions pack --extra-source=LICENSE linux/gnome-shell-extension/frame-rust@zamiul-rashid.github.io
 gnome-extensions install --force frame-rust@zamiul-rashid.github.io.shell-extension.zip
 ```
 
@@ -59,10 +59,18 @@ Ctrl-C. Press Ctrl-C (or close the terminal) to remove the wallpaper.
    caller). **Why:** any other program can set the same app id and title, and without this check it
    could make the extension pin, resize or hide an arbitrary window.
 3. The extension sends `CursorMoved` (at most 30 per second) and `MonitorsChanged` **only** to
-   registered workers, not to every program on the session bus. No cursor reports are sent while
-   the screen is locked.
+   registered workers, not to every program on the session bus. Neither signal is sent while the
+   screen is locked (`MonitorsChanged` is withheld too; the worker re-reads the layout with
+   `GetMonitors` when it needs it).
 4. The worker keeps the same D-Bus connection for its whole life, since the registration belongs
    to that connection. When the worker exits, the registration goes away.
+5. **Extension restarts are handled.** The registration lives only as long as the extension
+   instance. If you disable and enable the extension (or the shell restarts), the extension
+   releases the wallpaper windows and forgets the worker; the worker watches the owner of
+   `io.github.frame_rust.Wallpaper`, and when the extension returns it checks `Version` and calls
+   `Register()` again. The extension re-scans existing windows on enable, so the same windows are
+   adopted again without restarting the worker. While the extension is gone the wallpaper window is
+   an ordinary window (the worker logs this once).
 
 Wallpaper clicks are received but ignored, as on Windows.
 
@@ -91,8 +99,24 @@ Log out and in to unload it from a running session.
 - The GNOME **desktop right-click menu is lost**, because the wallpaper window sits where the
   background normally receives clicks.
 - **GNOME 46:** `Meta.Window.set_type` does not exist, so the extension moves the window actor
-  into the shell's background group and patches the app list. This leaves a 32 px strip at the
-  top of the wallpaper, and it depends on shell internals that may change.
+  into the shell's background group, fakes `skip_taskbar` and filters the app list. The wallpaper
+  is still hidden from Alt-Tab, the overview and the dash (verified in the headless 46 shell), but
+  the window is constrained to the work area: it is 1920x1048 on a 1080p monitor and a 32 px strip
+  of the default background stays visible at the bottom. It depends on shell internals
+  (`Main.layoutManager._backgroundGroup`) that may change.
+- **Monitor hotplug can stall the wallpaper for up to 5 s.** When a monitor is added, the worker
+  creates its window and waits for the first configure before drawing anything again; the wait is
+  capped at 5 seconds, and the wallpaper on the other monitors does not update during it.
+- **`lower()` and other desktop extensions.** On GNOME 50 the extension keeps its windows at the
+  bottom of the DESKTOP layer by calling `lower()` whenever the stacking order changes and a
+  *foreign* desktop-type window (for example a desktop-icons extension) is below it. If another
+  extension does the opposite (keeps its own window at the very bottom), the two could fight over
+  the order. This is untested against the real Ubuntu desktop-icons extension.
+- **`Register()` is spoofing protection, not a security boundary.** Any process of the same user
+  can register itself and then have a window with the right app id and title adopted. The check
+  stops an *unrelated* program from reusing the app id and title, nothing more. **Flatpak and other
+  sandboxed workers are not supported** (the process ID the bus reports differs from the one the
+  shell sees).
 - **Desktop icons and the dock:** the ordering against Ubuntu's desktop icons (DING) and the
   Ubuntu Dock is verified only with a stand-in window, not with the real extensions. Report any
   icons that end up behind the wallpaper.

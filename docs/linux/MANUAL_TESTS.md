@@ -106,3 +106,59 @@ Run on 2026-12-21, Ubuntu 26.04 host (see the environment block above). GNOME 46
 | `run-scene` exits 1 with the `Unsupported` message, no panic | Pass | `Error: desktop host is not supported on Linux yet`, exit=1 |
 | `probe-desktop` exits 1 with the `Unsupported` message, no panic | Pass | `Error: monitor enumeration is not supported on Linux yet`, exit=1 |
 | Results recorded from the GNOME 46 host as well | Not run | second host not used |
+
+---
+
+## Slice 2b: GNOME wallpaper host (isolated headless harness)
+
+All of this runs in a throw-away headless GNOME Shell with its own session bus, runtime directory and Wayland display, so a live desktop session is never touched. The harness is `linux/scripts/headless-gnome.sh` (see its header); the test-only helper extension in `linux/scripts/test-helper-extension/` provides screenshots, the window list, monitor layout changes and extension toggles. **The helper uses GNOME's unsafe mode and is never shipped or installed anywhere else.**
+
+### Safety rules
+- Use a **unique NAME per run**; it selects the state directory (`$FRAME_HEADLESS_ROOT/headless-NAME`, default `/tmp/frame-linux`) and the display `frame-NAME-0`.
+- Run every command that can open a Wayland or session-bus connection through `headless-gnome.sh run NAME -- CMD...` (it sets `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` explicitly). Use `env -u WAYLAND_DISPLAY -u DISPLAY` for commands that need no compositor.
+- `stop` kills only the recorded session PID (after checking that its command line names the display) and the processes whose environment carries that run's private `XDG_RUNTIME_DIR`. Never kill by name.
+
+### Commands
+```bash
+H=linux/scripts/headless-gnome.sh
+export FRAME_HEADLESS_ROOT=/tmp/frame-linux/run1
+env -u WAYLAND_DISPLAY -u DISPLAY $H start a                       # 1 monitor 1920x1080, real extension + helper
+$H run a -- target/debug/frame-tools run-color --seconds 8
+$H helper a TabList                                                # JSON: windows, Alt-Tab list, running apps, monitors
+$H helper a Screenshot "'$FRAME_HEADLESS_ROOT/headless-a/shots/x.png'"
+$H helper a SetLayout "'only:Meta-0'"                              # also 'all' and 'scale:1.5'
+$H helper a SetExtensionEnabled "'frame-rust@zamiul-rashid.github.io'" false
+$H stop a
+# 2 monitors:  start b --monitor 1920x1080 --monitor 1280x720      # no extension: start d --no-extension
+```
+The helper methods take `gdbus` syntax, so strings need the inner single quotes shown above.
+
+### Slice 2b results
+Run on 2026-12-21 on the Ubuntu 26.04 host (GNOME Shell 50.1, Intel ADL GT2 Mesa 26.2.4) in virtual monitors; GNOME 46 on the Ubuntu 24.04 host. Screenshots were viewed; they stay under `/tmp/frame-linux/t20root/` (not committed).
+
+| # | Check | Result | Evidence |
+| --- | --- | --- | --- |
+| 1 | `run-color`, 1 monitor, two normal windows | Pass | wallpaper (animated gradient) full-screen behind both windows and under the panel: `/tmp/frame-linux/t20root/headless-t20a/shots/t1-color-windows.png`. `TabList`: wallpaper type `1` (DESKTOP), `skip_taskbar` true, rect 0,0,1920,1080; Alt-Tab list `[normal-B, normal-A]`, 2 running apps (the wallpaper is in neither). |
+| 2 | `run-scene tests/fixtures/linux/scene-nowe --seconds 8` | Pass | scene with particles full-screen behind a normal window: `.../t2-scene-windows.png`; `rendered_frames=420` in 14.07 s (30 FPS), 0 render warnings. |
+| 3 | 2 monitors (1920x1080 + 1280x720); remove monitor 2; re-add it | Pass | both monitors covered (`/tmp/frame-linux/t20root/headless-t20b/shots/t3-two-monitors.png`, white area is outside the 1280x720 monitor). After `SetLayout only:Meta-0` the worker kept running, the second window was dropped, no panic (`t3-monitor2-removed.png`); after `SetLayout all` the window was re-created and adopted (rect 1920,0,1280,720). |
+| 4 | Scale 1.5 | Pass | one 1920x1080 monitor at scale 1.5 = 1280x720 logical. `WAYLAND_DEBUG` of the worker: `wp_fractional_scale_v1.preferred_scale(180)`, `xdg_toplevel.configure(1280, 720)`, `wp_viewport.set_destination(1280, 720)` and the Vulkan swapchain buffers `zwp_linux_buffer_params_v1.create_immed(..., 1920, 1080, ...)`. |
+| 5 | Extension not enabled | Pass | worker prints `Error: frame-rust GNOME Shell extension is not installed or not enabled: see docs/linux/GNOME.md`, exit status 1; `WAYLAND_DEBUG` shows 0 `get_toplevel`/`get_xdg_surface` requests and the helper's window list is empty. |
+| 6 | Disable then enable the extension while the worker runs | Pass | `run-scene` kept rendering (`rendered_frames=900` in 30.05 s). Disabled: window released (type `0`, 1920x1048, in the tab list). Re-enabled: type `1`, 1920x1080, hidden again, without restarting the worker (the worker re-registers on its own, see `docs/linux/GNOME.md`). `run-color` shows the same re-adoption. Screenshots `t6-disabled.png`, `t6-reenabled.png`. |
+| 7 | GNOME 46 (server0, Ubuntu 24.04, shell 46.0) | Pass with the known strip | extension only + python GTK client with the app id and title (it registers like the worker): adopted through the fallback, parent `Meta_BackgroundGroup`, `skip_taskbar` true, all workspaces, tab list empty, 0 running apps. Window height **1048** on a 1080p monitor: a 32 px strip of the default background is visible at the bottom (the screenshot was copied to `/tmp/frame-linux/t20root/t7-46.png`). The Python stand-in does not re-register after an extension restart, so it stayed a normal window then; the real worker re-registers. server0 was cleaned up. |
+
+### `Surface acquire error: Timeout` from `run-color`
+`run-color` printed `Render warning on Meta-0: Surface acquire error: Timeout` about once per second and only managed about 2-6 frame ticks per second (28 ticks in 15.4 s, 401 in 70.8 s). This is **not** tied to the window state:
+
+| Phase (one shell, one `run-color` run) | Seconds | Timeouts |
+| --- | --- | --- |
+| visible, no other windows | 12.0 | 7 |
+| visible, two normal windows open | 6.0 / 10.6 / 16.2 | 4 / 9 / 16 |
+| fully covered by a fullscreen normal window | 11.8 | 11 |
+| fullscreen window removed | 7.7 | 7 |
+| adopted (DESKTOP type) | 10.0 | 10 |
+| same window forced to NORMAL type through Eval | 12.0 | 12 |
+| DESKTOP type again | 12.0 | 12 |
+
+The warnings are 1.02 s apart (one blocked `vkAcquireNextImageKHR`, the swapchain timeout) in every phase, including while visible and when the extension is not involved. `run-scene` on the same shell, same host code and same extension has **0** timeouts and runs at 30 FPS (`rendered_frames=420`/14 s and `900`/30 s).
+
+Diagnosis (verified by an experiment on a throw-away copy of HEAD, not committed): `crates/desktop-host/src/linux/host.rs::wait_for_events` polls the shared Wayland socket and then calls `prepare_read()`/`read()` on it while the Vulkan WSI (Mesa) threads read the same `wl_display` and wait for presentation feedback and buffer release on their own queues. Replacing that wait with a plain `std::thread::sleep(timeout)` made the timeouts disappear (0 in 15 s) and the loop ran at 30 FPS (458 ticks in 15.07 s). A correct fix keeps the host from reading the socket while the WSI is mid-present (for example, wait with `poll` only and read inside the dispatch that also holds the queue), and belongs to the host/render owner. `run-scene` did not show the problem in any run (its loop differs; not investigated further). Wayland frame callbacks also stop while a window is fully covered (seen in the spike), which is expected and unrelated to these timeouts.
