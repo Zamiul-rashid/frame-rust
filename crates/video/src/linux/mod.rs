@@ -176,4 +176,73 @@ mod tests {
     fn software_backend_disables_hardware_decoding() {
         assert_eq!(hwdec_for(MpvRenderBackend::SoftwareFallback), "no");
     }
+
+    /// Process CPU time (user + system) in clock ticks, from `/proc/self/stat`.
+    fn cpu_ticks() -> u64 {
+        let stat = std::fs::read_to_string("/proc/self/stat").expect("read /proc/self/stat");
+        let after_comm = &stat[stat.rfind(')').expect("comm") + 2..];
+        let fields: Vec<&str> = after_comm.split_whitespace().collect();
+        fields[11].parse::<u64>().expect("utime") + fields[12].parse::<u64>().expect("stime")
+    }
+
+    /// Manual check in an isolated GNOME session, for example:
+    ///
+    /// ```text
+    /// FRAME_TEST_MEDIA=$PWD/tests/fixtures/linux/media/loop-1080p.mp4 \
+    ///   linux/scripts/headless-gnome.sh run NAME -- env -u WAYLAND_SOCKET XDG_CURRENT_DESKTOP=GNOME \
+    ///   cargo test -p frame-video paused_player_uses_little_cpu -- --ignored --nocapture
+    /// ```
+    ///
+    /// Plays for 10 s, pauses for 10 s and compares the process CPU time. (The "frame stays, not
+    /// black" half of the check is a pair of screenshots from the harness helper.)
+    #[test]
+    #[ignore = "needs an isolated Wayland session with the frame-rust extension and FRAME_TEST_MEDIA"]
+    fn paused_player_uses_little_cpu() {
+        use std::time::{Duration, Instant};
+
+        use frame_desktop_host::{DesktopHost, DesktopHostConfig};
+
+        use crate::{MpvLibrary, VideoPlayer, VideoPlayerConfig};
+
+        let media = std::env::var("FRAME_TEST_MEDIA").expect("set FRAME_TEST_MEDIA");
+        let lib = MpvLibrary::load(None).expect("libmpv");
+        let mut host = DesktopHost::new(DesktopHostConfig::default()).expect("desktop host");
+        let (width, height) = {
+            let monitor = host.windows()[0].monitor();
+            (monitor.bounds.width(), monitor.bounds.height())
+        };
+        let mut player = VideoPlayer::attach_to_window(
+            &lib,
+            &host.windows()[0],
+            width,
+            height,
+            VideoPlayerConfig::default(),
+        )
+        .expect("attach");
+        player
+            .load_file(std::path::Path::new(&media))
+            .expect("load");
+        let pump = |host: &mut DesktopHost, seconds: u64| {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(seconds) {
+                host.poll_events(false).expect("poll");
+                host.wait_for_events(100);
+            }
+        };
+        let measure = |host: &mut DesktopHost, seconds: u64| {
+            let before = cpu_ticks();
+            pump(host, seconds);
+            (cpu_ticks() - before) as f64 / 100.0 / seconds as f64 * 100.0
+        };
+        pump(&mut host, 3);
+        let playing = measure(&mut host, 10);
+        player.set_paused(true).expect("pause");
+        assert!(player.is_paused());
+        pump(&mut host, 2);
+        let paused = measure(&mut host, 10);
+        println!("playing {playing:.1} % of one core, paused {paused:.1} %");
+        assert!(paused < playing / 2.0, "pausing must cut the CPU use");
+        drop(player);
+        drop(host);
+    }
 }
