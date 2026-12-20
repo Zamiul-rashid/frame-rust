@@ -86,6 +86,26 @@ pub struct GpuContext {
     device_lost: Arc<AtomicBool>,
 }
 
+/// Maps a [`GraphicsBackendPreference`] to the `wgpu` backends to enable on Windows:
+/// `Dx12` -> DX12, `Vulkan` -> Vulkan, `Dx12WithVulkanFallback` -> DX12 + Vulkan.
+#[cfg(windows)]
+pub(crate) fn resolve_backends(pref: GraphicsBackendPreference) -> wgpu::Backends {
+    match pref {
+        GraphicsBackendPreference::Dx12 => wgpu::Backends::DX12,
+        GraphicsBackendPreference::Vulkan => wgpu::Backends::VULKAN,
+        GraphicsBackendPreference::Dx12WithVulkanFallback => {
+            wgpu::Backends::DX12 | wgpu::Backends::VULKAN
+        }
+    }
+}
+
+/// Maps every [`GraphicsBackendPreference`] to `wgpu::Backends::VULKAN` off Windows, because
+/// DX12 does not exist there and `frame-tools` still passes `Dx12`.
+#[cfg(not(windows))]
+pub(crate) fn resolve_backends(_pref: GraphicsBackendPreference) -> wgpu::Backends {
+    wgpu::Backends::VULKAN
+}
+
 impl GpuContext {
     /// Creates a `wgpu::Instance` configured for Windows efficiency and DX12 presentation mode.
     #[must_use]
@@ -100,13 +120,7 @@ impl GpuContext {
         let mut backend_options = wgpu::BackendOptions::default();
         backend_options.dx12.presentation_system = presentation_system;
 
-        let backends = match config.backend {
-            GraphicsBackendPreference::Dx12 => wgpu::Backends::DX12,
-            GraphicsBackendPreference::Vulkan => wgpu::Backends::VULKAN,
-            GraphicsBackendPreference::Dx12WithVulkanFallback => {
-                wgpu::Backends::DX12 | wgpu::Backends::VULKAN
-            }
-        };
+        let backends = resolve_backends(config.backend);
 
         let desc = wgpu::InstanceDescriptor {
             backends,
@@ -378,5 +392,39 @@ impl GpuContext {
             alpha_mode,
             view_formats: vec![],
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn every_backend_preference_resolves_to_vulkan_off_windows() {
+        for pref in [
+            GraphicsBackendPreference::Dx12,
+            GraphicsBackendPreference::Vulkan,
+            GraphicsBackendPreference::Dx12WithVulkanFallback,
+        ] {
+            assert_eq!(resolve_backends(pref), wgpu::Backends::VULKAN);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_backend_resolution_is_unchanged() {
+        assert_eq!(
+            resolve_backends(GraphicsBackendPreference::Dx12),
+            wgpu::Backends::DX12
+        );
+        assert_eq!(
+            resolve_backends(GraphicsBackendPreference::Vulkan),
+            wgpu::Backends::VULKAN
+        );
+        assert_eq!(
+            resolve_backends(GraphicsBackendPreference::Dx12WithVulkanFallback),
+            wgpu::Backends::DX12 | wgpu::Backends::VULKAN
+        );
     }
 }

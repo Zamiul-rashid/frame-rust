@@ -13,6 +13,10 @@ pub mod scene_renderer;
 pub mod text;
 pub mod texture;
 pub mod timeline;
+#[cfg(not(windows))]
+#[path = "linux/video_tex.rs"]
+pub mod video_tex;
+#[cfg(windows)]
 pub mod video_tex;
 pub mod we_shader;
 
