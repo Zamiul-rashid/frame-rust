@@ -36,6 +36,9 @@ pub struct DesktopHost {
     config: DesktopHostConfig,
     target: DesktopEmbedTarget,
     windows: Vec<WallpaperWindow>,
+    /// Windows of removed monitors, kept alive until the next [`Self::poll_events`] so the
+    /// caller can drop its renderer surfaces first.
+    retired: Vec<WallpaperWindow>,
     /// Monitors as last derived from the live outputs (the topology-diff baseline).
     monitors_cache: Vec<MonitorInfo>,
     /// The extension's monitor order paired with `monitors_cache`, for cursor reports.
@@ -113,6 +116,7 @@ impl DesktopHost {
             config,
             target,
             windows,
+            retired: Vec::new(),
             stage: stage_monitors(&layout, &monitors),
             pause_states: Arc::new(active_pause_states(&monitors)),
             monitors_cache: monitors,
@@ -188,6 +192,11 @@ impl DesktopHost {
 
     /// Dispatches pending Wayland events, reconciles monitors, and reads the cursor.
     ///
+    /// **Removed-window contract:** a window whose monitor appears in `topology_diff.removed`
+    /// stays alive (it only leaves [`Self::windows`]) until the *next* `poll_events` call, so the
+    /// caller can drop its `wgpu::Surface` for that window before the Wayland surface is
+    /// destroyed.
+    ///
     /// Every window is [`WallpaperWindow::sync`]ed after dispatch, so `win.monitor()` always
     /// reflects the configured physical size. The `check_pause_now` flag is ignored: pause states
     /// are constant.
@@ -198,6 +207,8 @@ impl DesktopHost {
     /// `quit_requested` instead.
     pub fn poll_events(&mut self, check_pause_now: bool) -> Result<HostFrameEvents> {
         let _ = check_pause_now;
+        // Windows retired by the previous poll: the caller has had a full frame to drop them.
+        self.retired.clear();
         if !self.connection_dead
             && let Err(err) = pump(
                 &self.conn,
@@ -247,12 +258,11 @@ impl DesktopHost {
                 removed = diff.removed.len(),
                 "reconciling monitor topology change"
             );
-            self.windows.retain(|w| {
-                !diff
-                    .removed
-                    .iter()
-                    .any(|name| *name == w.monitor().device_name)
-            });
+            let windows = std::mem::take(&mut self.windows);
+            let (kept, retired) =
+                split_removed(windows, &diff.removed, |w| w.monitor().device_name.as_str());
+            self.windows = kept;
+            self.retired.extend(retired);
             for updated in &diff.updated {
                 if let Some(window) = self
                     .windows
@@ -305,9 +315,11 @@ impl DesktopHost {
 }
 
 impl Drop for DesktopHost {
-    /// Destroys the windows first, then flushes so the compositor sees the teardown.
+    /// Destroys the windows (live and retired) first, then flushes so the compositor sees the
+    /// teardown.
     fn drop(&mut self) {
         self.windows.clear();
+        self.retired.clear();
         let _ = self.conn.flush();
     }
 }
@@ -363,6 +375,18 @@ fn topology_diff(
     let current = filter_target(current, target);
     let diff = MonitorTopologyDiff::compute(previous, &current);
     (current, diff)
+}
+
+/// Splits `items` into those to keep and those whose name (per `name`) is in `removed`,
+/// preserving order within each group.
+fn split_removed<T>(
+    items: Vec<T>,
+    removed: &[String],
+    name: impl Fn(&T) -> &str,
+) -> (Vec<T>, Vec<T>) {
+    items
+        .into_iter()
+        .partition(|item| !removed.iter().any(|r| r == name(item)))
 }
 
 /// Builds the constant pause map: every monitor is active.
@@ -540,6 +564,17 @@ mod tests {
         assert!(diff.added.is_empty());
         assert_eq!(diff.updated.len(), 1);
         assert_eq!(diff.updated[0].device_name, "DP-1");
+    }
+
+    #[test]
+    fn removed_connectors_are_split_out_for_retirement() {
+        let windows = vec!["DP-1", "DP-2", "HDMI-1"];
+        let (kept, retired) =
+            split_removed(windows, &["DP-2".to_owned(), "Gone-9".to_owned()], |w| w);
+        assert_eq!(kept, ["DP-1", "HDMI-1"]);
+        assert_eq!(retired, ["DP-2"]);
+        let (kept, retired) = split_removed(vec!["DP-1"], &[], |w| w);
+        assert_eq!((kept.len(), retired.len()), (1, 0));
     }
 
     #[test]
