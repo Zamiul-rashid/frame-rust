@@ -1,0 +1,164 @@
+// TEST ONLY. Loaded by linux/scripts/headless-gnome.sh into an isolated headless shell.
+// Never packaged, never installed into a real session. Uses unsafe mode on purpose.
+
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
+
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+Gio._promisify(Shell.Screenshot.prototype, 'screenshot');
+
+const NAME = 'local.FrameRustTestHelper';
+const PATH = '/local/FrameRustTestHelper';
+const XML = `<node><interface name="${NAME}">
+  <method name="Screenshot"><arg type="s" direction="in" name="path"/></method>
+  <method name="TabList"><arg type="s" direction="out" name="json"/></method>
+  <method name="SetLayout"><arg type="s" direction="in" name="spec"/></method>
+  <method name="SetExtensionEnabled"><arg type="s" direction="in" name="uuid"/><arg type="b" direction="in" name="on"/></method>
+  <method name="PersistEnabled"><arg type="as" direction="in" name="uuids"/></method>
+  <method name="Click"><arg type="i" direction="in" name="x"/><arg type="i" direction="in" name="y"/></method>
+  <method name="Move"><arg type="i" direction="in" name="x"/><arg type="i" direction="in" name="y"/></method>
+  <method name="Lock"/><method name="Unlock"/><method name="ShowOverview"/><method name="HideOverview"/>
+</interface></node>`;
+const STATE_TYPE = '(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})';
+
+export default class FrameRustTestHelper extends Extension {
+    enable() {
+        global.context.unsafe_mode = true;
+        this._dbus = Gio.DBusExportedObject.wrapJSObject(XML, this);
+        this._dbus.export(Gio.DBus.session, PATH);
+        this._busId = Gio.bus_own_name_on_connection(Gio.DBus.session, NAME,
+            Gio.BusNameOwnerFlags.NONE, null, null);
+    }
+
+    disable() {
+        this._dbus?.unexport();
+        this._dbus = null;
+        if (this._busId)
+            Gio.bus_unown_name(this._busId);
+        this._busId = 0;
+    }
+
+    async Screenshot(path) {
+        const shooter = new Shell.Screenshot();
+        const stream = Gio.File.new_for_path(path)
+            .replace(null, false, Gio.FileCreateFlags.NONE, null);
+        await shooter.screenshot(false, stream);
+        stream.close(null);
+    }
+
+    TabList() {
+        const ws = global.workspace_manager.get_active_workspace();
+        const windows = global.get_window_actors().map(a => {
+            const w = a.meta_window;
+            const r = w.get_frame_rect();
+            return {
+                title: w.get_title(), type: w.get_window_type(), skip_taskbar: w.skip_taskbar,
+                rect: [r.x, r.y, r.width, r.height], on_all_workspaces: w.is_on_all_workspaces(),
+                monitor: w.get_monitor(), parent: a.get_parent()?.constructor?.name ?? null,
+            };
+        });
+        return JSON.stringify({
+            windows,
+            tab_list: global.display.get_tab_list(Meta.TabList.NORMAL_ALL, ws)
+                .filter(w => !w.skip_taskbar).map(w => w.get_title()),
+            running_apps: Shell.AppSystem.get_default().get_running().length,
+            monitors: Main.layoutManager.monitors.map(m => [m.x, m.y, m.width, m.height]),
+        });
+    }
+
+    // spec: "all" | "only:<connector>" | "scale:<factor>"
+    SetLayout(spec) {
+        Gio.DBus.session.call('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+            'org.gnome.Mutter.DisplayConfig', 'GetCurrentState', null, new GLib.VariantType(STATE_TYPE),
+            Gio.DBusCallFlags.NONE, -1, null, (conn, res) => {
+                try {
+                    const [serial, monitors] = conn.call_finish(res).recursiveUnpack();
+                    this._apply(serial, monitors, spec);
+                } catch (e) {
+                    console.error(`test helper: SetLayout failed: ${e.message}`);
+                }
+            });
+    }
+
+    _apply(serial, monitors, spec) {
+        // monitor: [[connector, vendor, product, serial], [[modeId, w, h, refresh, ...]], props]
+        const info = monitors.map(m => {
+            const modes = m[1];
+            const mode = modes.find(x => x[6]['is-current']) ?? modes.find(x => x[6]['is-preferred']) ?? modes[0];
+            return {connector: m[0][0], mode: mode[0], width: mode[1]};
+        });
+        let scale = 1.0;
+        let list = info;
+        if (spec.startsWith('only:'))
+            list = info.filter(i => i.connector === spec.slice(5));
+        else if (spec.startsWith('scale:'))
+            scale = parseFloat(spec.slice(6));
+        let x = 0;
+        const logical = list.map((i, n) => {
+            const row = [x, 0, scale, 0, n === 0, [[i.connector, i.mode, {}]]];
+            x += Math.round(i.width / scale);
+            return row;
+        });
+        Gio.DBus.session.call('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+            'org.gnome.Mutter.DisplayConfig', 'ApplyMonitorsConfig',
+            new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})', [serial, 1, logical, {}]), null,
+            Gio.DBusCallFlags.NONE, -1, null, (conn, res) => {
+                try {
+                    conn.call_finish(res);
+                } catch (e) {
+                    console.error(`test helper: ApplyMonitorsConfig failed: ${e.message}`);
+                }
+            });
+    }
+
+    SetExtensionEnabled(uuid, on) {
+        if (on)
+            Main.extensionManager.enableExtension(uuid);
+        else
+            Main.extensionManager.disableExtension(uuid);
+    }
+
+    PersistEnabled(uuids) {
+        global.settings.set_strv('enabled-extensions', uuids);
+    }
+
+    _device() {
+        const backend = global.stage.context?.get_backend() ?? Clutter.get_default_backend();
+        this._pointer ??= backend.get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        return this._pointer;
+    }
+
+    Move(x, y) {
+        this._device().notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+    }
+
+    Click(x, y) {
+        const d = this._device();
+        const t = GLib.get_monotonic_time();
+        d.notify_absolute_motion(t, x, y);
+        d.notify_button(t + 1000, Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        d.notify_button(t + 2000, Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+    }
+
+    Lock() {
+        Main.screenShield.lock(true);
+    }
+
+    Unlock() {
+        Main.screenShield.deactivate(true);
+    }
+
+    ShowOverview() {
+        Main.overview.show();
+    }
+
+    HideOverview() {
+        Main.overview.hide();
+    }
+}
