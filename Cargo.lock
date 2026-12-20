@@ -1085,6 +1085,7 @@ name = "frame-web"
 version = "2.3.2"
 dependencies = [
  "frame-scene",
+ "frame-video",
  "raw-window-handle",
  "serde_json",
  "tracing",

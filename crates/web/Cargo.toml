@@ -16,3 +16,6 @@ tracing = "0.1.44"
 
 [target."cfg(windows)".dependencies]
 wry = { version = "0.58.2", default-features = false, features = ["os-webview", "devtools"] }
+
+[target."cfg(target_os = \"linux\")".dependencies]
+frame-video = { path = "../video" }

@@ -848,8 +848,14 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
 
     let mut players: HashMap<String, VideoPlayer> = HashMap::new();
     for win in host.windows() {
-        let player = VideoPlayer::attach_to_hwnd(&mpv_lib, win.hwnd_isize(), player_cfg.clone())
-            .map_err(|e| e.to_string())?;
+        let player = VideoPlayer::attach_to_window(
+            &mpv_lib,
+            win,
+            win.monitor().bounds.width(),
+            win.monitor().bounds.height(),
+            player_cfg.clone(),
+        )
+        .map_err(|e| e.to_string())?;
         player.load_file(&media_path).map_err(|e| e.to_string())?;
         players.insert(win.monitor().device_name.clone(), player);
     }
@@ -909,9 +915,14 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
                     .iter()
                     .find(|w| w.monitor().device_name == added.device_name)
                 {
-                    let player =
-                        VideoPlayer::attach_to_hwnd(&mpv_lib, win.hwnd_isize(), player_cfg.clone())
-                            .map_err(|e| e.to_string())?;
+                    let player = VideoPlayer::attach_to_window(
+                        &mpv_lib,
+                        win,
+                        win.monitor().bounds.width(),
+                        win.monitor().bounds.height(),
+                        player_cfg.clone(),
+                    )
+                    .map_err(|e| e.to_string())?;
                     player.load_file(&media_path).map_err(|e| e.to_string())?;
                     players.insert(added.device_name.clone(), player);
                 }
@@ -1195,7 +1206,13 @@ fn cmd_bench_video(args: &[String]) -> Result<(), String> {
             backend,
             ..VideoPlayerConfig::default()
         };
-        let player = match VideoPlayer::attach_to_hwnd(&mpv_lib, win.hwnd_isize(), cfg) {
+        let player = match VideoPlayer::attach_to_window(
+            &mpv_lib,
+            &win,
+            win.monitor().bounds.width(),
+            win.monitor().bounds.height(),
+            cfg,
+        ) {
             Ok(p) => p,
             Err(err) => {
                 println!("  FAIL attach_to_hwnd: {err}\n");
