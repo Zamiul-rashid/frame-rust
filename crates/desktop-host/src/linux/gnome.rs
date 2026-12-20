@@ -8,6 +8,11 @@
 //! name). All of that happens before any window is mapped (an unadopted window would show up as
 //! a normal application window). The same connection stays open for the backend's lifetime,
 //! because the registration is tied to it; a background thread keeps the latest cursor report.
+//!
+//! The registration lives only as long as the extension instance. A second thread watches the
+//! bus name's owner: when the extension comes back (disabled and enabled again, or the shell
+//! restarted) it checks `Version` and calls `Register()` again, so the extension re-adopts the
+//! windows that are already mapped; when it goes away the loss is logged once.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -153,6 +158,7 @@ pub(crate) struct GnomeShellBackend {
     proxy: Proxy<'static>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    owner_watch: Option<JoinHandle<()>>,
 }
 
 impl ShellBackend for GnomeShellBackend {
@@ -188,7 +194,73 @@ impl Drop for GnomeShellBackend {
         {
             tracing::warn!("the GNOME cursor signal thread panicked");
         }
+        if let Some(watch) = self.owner_watch.take()
+            && watch.join().is_err()
+        {
+            tracing::warn!("the GNOME extension owner watch thread panicked");
+        }
     }
+}
+
+/// What the owner watch does after the extension's bus name changed hands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnerAction {
+    /// Nothing changed that matters (the name stayed unowned).
+    Ignore,
+    /// The extension went away: log it, once per outage.
+    WarnGone,
+    /// A (new) owner appeared: check the version and call `Register()` again.
+    Reregister,
+}
+
+/// Tracks whether the extension currently owns its bus name.
+#[derive(Debug, Clone, Copy)]
+struct OwnerTracker {
+    present: bool,
+}
+
+impl OwnerTracker {
+    /// Starts in the given state (the name had an owner when the backend connected).
+    const fn new(present: bool) -> Self {
+        Self { present }
+    }
+
+    /// Feeds one owner notification (`owned` = the name has an owner now) and returns the action.
+    ///
+    /// A new owner always asks for a re-registration, also when it directly replaced the previous
+    /// one (zbus coalesces a quick disable/enable into a single "owned" update).
+    fn observe(&mut self, owned: bool) -> OwnerAction {
+        match (self.present, owned) {
+            (_, true) => {
+                self.present = true;
+                OwnerAction::Reregister
+            }
+            (true, false) => {
+                self.present = false;
+                OwnerAction::WarnGone
+            }
+            (false, false) => OwnerAction::Ignore,
+        }
+    }
+}
+
+/// Checks the protocol version of the current owner and calls `Register()` on `connection`.
+///
+/// Uses a fresh proxy, so no cached `Version` of a previous owner is trusted.
+fn register_with_extension(connection: &Connection) -> std::result::Result<(), String> {
+    let proxy =
+        Proxy::new(connection, BUS_NAME, OBJECT_PATH, INTERFACE).map_err(|err| err.to_string())?;
+    let version: u32 = proxy
+        .get_property("Version")
+        .map_err(|err| err.to_string())?;
+    if version != PROTOCOL_VERSION {
+        return Err(format!(
+            "extension protocol version {version}, expected {PROTOCOL_VERSION}"
+        ));
+    }
+    proxy
+        .call::<_, _, ()>("Register", &())
+        .map_err(|err| err.to_string())
 }
 
 /// Logs why the extension could not be reached and returns the user-facing error.
@@ -228,6 +300,7 @@ pub(crate) fn connect_gnome_backend() -> Result<GnomeShellBackend> {
     proxy
         .call::<_, _, ()>("Register", &())
         .map_err(|err| missing(&err))?;
+    let owner_changes = proxy.receive_owner_changed().map_err(|err| missing(&err))?;
     let layout_changed = Arc::new(AtomicBool::new(false));
 
     let cursor: CursorSlot = Arc::new(Mutex::new(None));
@@ -264,6 +337,40 @@ pub(crate) fn connect_gnome_backend() -> Result<GnomeShellBackend> {
             })
             .map_err(|err| missing(&err))?
     };
+    let owner_watch = {
+        let connection = connection.clone();
+        let layout_changed = Arc::clone(&layout_changed);
+        let stop = Arc::clone(&stop);
+        std::thread::Builder::new()
+            .name("frame-gnome-owner".to_owned())
+            .spawn(move || {
+                let mut tracker = OwnerTracker::new(true);
+                for owner in owner_changes {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match tracker.observe(owner.is_some()) {
+                        OwnerAction::Ignore => {}
+                        OwnerAction::WarnGone => tracing::warn!(
+                            "the GNOME Shell extension left the bus; wallpaper windows show as \
+                             normal windows until it returns"
+                        ),
+                        OwnerAction::Reregister => match register_with_extension(&connection) {
+                            Ok(()) => {
+                                tracing::info!("registered again with the GNOME Shell extension");
+                                // The layout may have changed while the extension was away.
+                                layout_changed.store(true, Ordering::Release);
+                            }
+                            Err(err) => tracing::warn!(
+                                error = %err,
+                                "registering again with the GNOME Shell extension failed"
+                            ),
+                        },
+                    }
+                }
+            })
+            .map_err(|err| missing(&err))?
+    };
     Ok(GnomeShellBackend {
         cursor,
         layout_changed,
@@ -271,6 +378,7 @@ pub(crate) fn connect_gnome_backend() -> Result<GnomeShellBackend> {
         proxy,
         stop,
         worker: Some(worker),
+        owner_watch: Some(owner_watch),
     })
 }
 
@@ -302,6 +410,35 @@ mod tests {
                 height: logical.3,
             },
         })
+    }
+
+    #[test]
+    fn owner_tracker_asks_for_registration_when_the_extension_returns() {
+        let mut tracker = OwnerTracker::new(true);
+        assert_eq!(tracker.observe(false), OwnerAction::WarnGone);
+        assert_eq!(tracker.observe(true), OwnerAction::Reregister);
+    }
+
+    #[test]
+    fn owner_tracker_warns_once_per_outage() {
+        let mut tracker = OwnerTracker::new(true);
+        assert_eq!(tracker.observe(false), OwnerAction::WarnGone);
+        assert_eq!(tracker.observe(false), OwnerAction::Ignore);
+        assert_eq!(tracker.observe(true), OwnerAction::Reregister);
+        assert_eq!(tracker.observe(false), OwnerAction::WarnGone);
+    }
+
+    #[test]
+    fn owner_tracker_reregisters_when_the_owner_is_replaced_directly() {
+        let mut tracker = OwnerTracker::new(true);
+        assert_eq!(tracker.observe(true), OwnerAction::Reregister);
+    }
+
+    #[test]
+    fn owner_tracker_started_without_owner_ignores_a_missing_owner() {
+        let mut tracker = OwnerTracker::new(false);
+        assert_eq!(tracker.observe(false), OwnerAction::Ignore);
+        assert_eq!(tracker.observe(true), OwnerAction::Reregister);
     }
 
     #[test]
