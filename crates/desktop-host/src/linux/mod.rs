@@ -91,7 +91,7 @@ impl DesktopHost {
 
     /// Returns the active desktop embedding target metadata.
     #[must_use]
-    pub fn embed_target(&self) -> &DesktopEmbedTarget {
+    pub const fn embed_target(&self) -> &DesktopEmbedTarget {
         match self.never {}
     }
 
@@ -103,7 +103,7 @@ impl DesktopHost {
 
     /// Returns the last sampled cursor position, if any.
     #[must_use]
-    pub fn last_cursor(&self) -> Option<&CursorSnapshot> {
+    pub const fn last_cursor(&self) -> Option<&CursorSnapshot> {
         match self.never {}
     }
 
@@ -179,13 +179,13 @@ impl WallpaperWindow {
 
     /// Returns the monitor metadata associated with this window.
     #[must_use]
-    pub fn monitor(&self) -> &MonitorInfo {
+    pub const fn monitor(&self) -> &MonitorInfo {
         match self.never {}
     }
 
     /// Returns the window's bounds in parent coordinates.
     #[must_use]
-    pub fn local_rect(&self) -> PixelRect {
+    pub const fn local_rect(&self) -> PixelRect {
         match self.never {}
     }
 
@@ -295,5 +295,9 @@ mod tests {
         assert!(SystemTrayIcon::new("frame-rust").is_err());
         assert_eq!(list_top_level_shell_windows(), (0, Vec::new()));
         assert_eq!(poll_left_mouse_button(), (false, false));
+        assert!(matches!(
+            enumerate_monitors(),
+            Err(DesktopHostError::Unsupported(_))
+        ));
     }
 }

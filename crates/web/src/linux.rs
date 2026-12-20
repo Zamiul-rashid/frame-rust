@@ -37,7 +37,7 @@ impl WebWallpaperView {
         _parent_window: &W,
         _config: WebWallpaperConfig,
     ) -> Result<Self> {
-        Err(WebError::Unsupported("web wallpapers"))
+        Err(WebError::Unsupported("web wallpaper"))
     }
 
     /// Resizes the view (unreachable: no instance can exist).
@@ -163,7 +163,7 @@ impl MediaWallpaperView {
         _parent_window: &W,
         _config: MediaWallpaperConfig,
     ) -> Result<Self> {
-        Err(WebError::Unsupported("media wallpapers"))
+        Err(WebError::Unsupported("media wallpaper"))
     }
 
     /// Pauses or resumes playback (unreachable: no instance can exist).
@@ -234,8 +234,8 @@ mod tests {
     #[test]
     fn unsupported_error_names_the_feature() {
         assert_eq!(
-            WebError::Unsupported("web wallpapers").to_string(),
-            "web wallpapers is not supported on Linux yet"
+            WebError::Unsupported("web wallpaper").to_string(),
+            "web wallpaper is not supported on Linux yet"
         );
     }
 }
