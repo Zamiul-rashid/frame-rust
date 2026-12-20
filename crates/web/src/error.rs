@@ -14,6 +14,8 @@ pub enum WebError {
     Serialization(String),
     /// Feature has no implementation on this platform yet (the payload names the feature).
     Unsupported(&'static str),
+    /// The Linux media player (libmpv) could not be loaded or started (the payload is the cause).
+    Media(String),
 }
 
 impl fmt::Display for WebError {
@@ -23,6 +25,7 @@ impl fmt::Display for WebError {
             Self::WebView(msg) => write!(f, "WebView2 error: {msg}"),
             Self::Serialization(msg) => write!(f, "JS payload serialization error: {msg}"),
             Self::Unsupported(feature) => write!(f, "{feature} is not supported on Linux yet"),
+            Self::Media(msg) => write!(f, "Media playback error: {msg}"),
         }
     }
 }
