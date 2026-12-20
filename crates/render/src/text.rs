@@ -945,8 +945,8 @@ fn load_font_bytes(assets: &SceneAssetSource, font_path: Option<&str>) -> Result
             return Ok(bytes);
         }
         if let Some(file_name) = Path::new(rel).file_name() {
-            let win_candidate = system_font_dir().join(file_name);
-            if let Ok(bytes) = std::fs::read(&win_candidate) {
+            let candidate = system_font_dir().join(file_name);
+            if let Ok(bytes) = std::fs::read(&candidate) {
                 return Ok(bytes);
             }
         }
@@ -957,10 +957,18 @@ fn load_font_bytes(assets: &SceneAssetSource, font_path: Option<&str>) -> Result
         }
     }
     Err(format!(
-        "could not locate requested font `{}` or system fallback font",
+        "could not locate requested font `{}` or {SYSTEM_FALLBACK_LABEL} fallback font",
         font_path.unwrap_or("<default>")
     ))
 }
+
+/// Names the system fallback in `load_font_bytes` errors (`Windows system` keeps the original text).
+#[cfg(windows)]
+const SYSTEM_FALLBACK_LABEL: &str = "Windows system";
+
+/// Names the system fallback in `load_font_bytes` errors.
+#[cfg(not(windows))]
+const SYSTEM_FALLBACK_LABEL: &str = "system";
 
 /// Returns the Windows system font directory (`C:\Windows\Fonts`) searched for a requested font file name.
 #[cfg(windows)]
