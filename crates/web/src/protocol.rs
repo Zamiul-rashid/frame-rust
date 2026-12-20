@@ -1,10 +1,13 @@
 //! Secure local custom-protocol asset server for WebView2 (`https://frame.localhost/...`),
 //! avoiding `file://` CORS restrictions while blocking path traversal outside the wallpaper root.
 
+#[cfg(windows)]
 use std::borrow::Cow;
+#[cfg(windows)]
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(windows)]
 use wry::http::{Request, Response, StatusCode, header};
 
 /// Custom URI scheme registered with WebView2 (`https://frame.localhost/...`).
@@ -21,6 +24,7 @@ pub fn build_entry_url(relative_entry: &str) -> String {
     format!("https://{WALLPAPER_PROTOCOL_SCHEME}.localhost/{clean}")
 }
 
+#[cfg(windows)]
 /// Resolves an incoming HTTP request path safely under `root_dir` and returns an HTTP response.
 #[must_use]
 pub fn serve_local_asset(
@@ -57,6 +61,7 @@ pub fn serve_local_asset(
     }
 }
 
+#[cfg(windows)]
 fn text_response(status: StatusCode, body: &'static str) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .status(status)

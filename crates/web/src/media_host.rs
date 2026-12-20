@@ -4,24 +4,33 @@
 //! Used automatically when `libmpv-2.dll` is not installed alongside `frame-rust` (e.g. default
 //! `.msi` / portable installs) and for static/animated image files (`.png`, `.jpg`, `.webp`, `.gif`).
 
+#[cfg(windows)]
 use std::borrow::Cow;
+#[cfg(windows)]
 use std::fs::{self, File};
+#[cfg(windows)]
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
 use raw_window_handle::HasWindowHandle;
+#[cfg(windows)]
 use wry::dpi::{PhysicalPosition, PhysicalSize};
+#[cfg(windows)]
 use wry::http::{Request, Response, StatusCode, header};
+#[cfg(windows)]
 use wry::{
     MemoryUsageLevel, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
     WebViewExtWindows,
 };
 
+#[cfg(windows)]
 use crate::error::{Result, WebError};
 
 /// Custom protocol scheme for the built-in zero-DLL media player (`https://framemedia.localhost/`).
 pub const MEDIA_PROTOCOL_SCHEME: &str = "framemedia";
 
+#[cfg(windows)]
 const MAX_STREAM_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Configuration for [`MediaWallpaperView`].
@@ -43,6 +52,7 @@ pub struct MediaWallpaperConfig {
     pub speed: f64,
 }
 
+#[cfg(windows)]
 /// Hosted WebView2 view playing a local video or image wallpaper with zero external DLLs.
 pub struct MediaWallpaperView {
     // Drop order: drop `webview` before `_web_context`.
@@ -67,6 +77,7 @@ pub fn is_image_media_path(path: &Path) -> bool {
     )
 }
 
+#[cfg(windows)]
 fn media_mime_for_path(path: &Path) -> &'static str {
     let ext = path
         .extension()
@@ -91,6 +102,7 @@ fn media_mime_for_path(path: &Path) -> &'static str {
     }
 }
 
+#[cfg(windows)]
 fn media_webview_data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -98,6 +110,7 @@ fn media_webview_data_dir() -> PathBuf {
     base.join("frame-rust").join("webview-media")
 }
 
+#[cfg(windows)]
 fn build_media_player_html(is_image: bool, cfg: &MediaWallpaperConfig) -> String {
     let fit = match cfg.object_fit.as_str() {
         "contain" | "fill" | "none" => cfg.object_fit.as_str(),
@@ -180,6 +193,7 @@ fn build_media_player_html(is_image: bool, cfg: &MediaWallpaperConfig) -> String
     }
 }
 
+#[cfg(windows)]
 /// Serves either the wrapper HTML (`/`, `/index.html`) or byte-range-streamed media (`/media`).
 pub fn serve_media_request(
     media_path: &Path,
@@ -283,6 +297,7 @@ pub fn serve_media_request(
     }
 }
 
+#[cfg(windows)]
 fn parse_http_byte_range(header_val: &str, total_len: u64) -> Option<(u64, u64)> {
     let spec = header_val.trim().strip_prefix("bytes=")?;
     let first_range = spec.split(',').next()?.trim();
@@ -310,6 +325,7 @@ fn parse_http_byte_range(header_val: &str, total_len: u64) -> Option<(u64, u64)>
     Some((start, end))
 }
 
+#[cfg(windows)]
 fn read_exact_or_eof(file: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut filled = 0;
     while filled < buf.len() {
@@ -322,6 +338,7 @@ fn read_exact_or_eof(file: &mut File, buf: &mut [u8]) -> std::io::Result<usize> 
     Ok(filled)
 }
 
+#[cfg(windows)]
 impl MediaWallpaperView {
     /// Attaches a zero-DLL hardware-accelerated WebView2 media player to `parent_window`.
     pub fn build_for_window<W: HasWindowHandle>(
@@ -446,6 +463,7 @@ impl MediaWallpaperView {
     }
 }
 
+#[cfg(windows)]
 #[cfg(test)]
 mod tests {
     use super::*;
