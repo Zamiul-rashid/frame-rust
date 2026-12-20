@@ -177,6 +177,8 @@ impl MpvLibrary {
         // and never dropped before any `MpvHandle` referencing `Arc<MpvLibrary>`.
         unsafe {
             let fn_version: FnClientApiVersion = load_sym(&lib, b"mpv_client_api_version\0")?;
+            // `c_ulong` is `u32` on Windows but already `u64` on 64-bit Linux.
+            #[allow(clippy::useless_conversion)]
             let version = u64::from(fn_version());
             let api_major = version >> 16;
             let api_minor = version & 0xFFFF;
