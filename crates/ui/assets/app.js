@@ -3390,14 +3390,17 @@
     });
     document.getElementById("btn-update-install").addEventListener("click", () => {
       if (!state.updateInfo) return;
-      state.updateProgress = {
-        stage: "connecting",
-        percent: 0,
-        downloadedBytes: 0,
-        totalBytes: state.updateInfo.msiSizeBytes || 0,
-        message: t("update.stage.connecting", "Connecting to GitHub Releases…"),
-      };
-      renderUpdateBanner();
+      // Linux only opens the release page, so there is no download progress to show.
+      if (document.documentElement.dataset.platform !== "linux") {
+        state.updateProgress = {
+          stage: "connecting",
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: state.updateInfo.msiSizeBytes || 0,
+          message: t("update.stage.connecting", "Connecting to GitHub Releases…"),
+        };
+        renderUpdateBanner();
+      }
       post({
         cmd: "installUpdate",
         msi_url: state.updateInfo.msiUrl || null,

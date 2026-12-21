@@ -25,7 +25,6 @@ pub mod protocol;
 pub mod sources;
 #[cfg(windows)]
 pub mod supervisor;
-#[cfg(windows)]
 pub mod updater;
 #[cfg(windows)]
 pub mod window;

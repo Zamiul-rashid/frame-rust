@@ -1,15 +1,20 @@
 //! Zero-dependency native Windows (`WinHttp`) auto-update checker & `.msi` installer launcher
 //! backed by GitHub Releases (`aliumutidiz/frame-rust`).
 
+#[cfg(windows)]
 use std::ffi::c_void;
+#[cfg(windows)]
 use std::fs;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Command;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
     WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
@@ -18,6 +23,7 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
     WinHttpSetOption,
 };
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
 /// GitHub repository queried for official releases.
@@ -153,7 +159,10 @@ pub fn check_for_updates() -> UpdateCheckResult {
     match winhttp_https_get_bytes("api.github.com", &path, true) {
         Ok(bytes) => {
             let text = String::from_utf8_lossy(&bytes);
-            parse_github_release_json(&text, CURRENT_VERSION)
+            let result = parse_github_release_json(&text, CURRENT_VERSION);
+            #[cfg(target_os = "linux")]
+            let result = without_installer(result);
+            result
         }
         Err(err) => UpdateCheckResult {
             current_version: CURRENT_VERSION.to_string(),
@@ -171,6 +180,18 @@ pub fn check_for_updates() -> UpdateCheckResult {
             error: Some(err),
         },
     }
+}
+
+/// Self-update is disabled on Linux: drop the Windows installer fields so the UI only offers
+/// the release page.
+#[cfg(target_os = "linux")]
+fn without_installer(mut result: UpdateCheckResult) -> UpdateCheckResult {
+    result.msi_url = None;
+    result.msi_name = None;
+    result.msi_size_bytes = None;
+    result.msi_sha256 = None;
+    result.sha256sums_url = None;
+    result
 }
 
 /// Parses a GitHub Releases API JSON payload and compares it against `current_version`.
@@ -271,6 +292,7 @@ pub fn parse_github_release_json(json: &str, current_version: &str) -> UpdateChe
 /// portable `.zip` extraction rather than the standard per-user MSI install directory
 /// (`%LOCALAPPDATA%\frame-rust\`). Portable builds open the release page instead of running
 /// `msiexec` so updating never creates a duplicate installation.
+#[cfg(windows)]
 #[must_use]
 pub fn is_portable_install() -> bool {
     let Ok(exe) = std::env::current_exe() else {
@@ -279,6 +301,14 @@ pub fn is_portable_install() -> bool {
     is_portable_exe_path(&exe, std::env::var_os("LOCALAPPDATA").as_deref())
 }
 
+/// Always `true` on Linux: there is no self-update, so the UI opens the release page.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub const fn is_portable_install() -> bool {
+    true
+}
+
+#[cfg(windows)]
 fn is_portable_exe_path(exe: &Path, local_appdata: Option<&std::ffi::OsStr>) -> bool {
     let Some(local_appdata) = local_appdata else {
         return false;
@@ -300,6 +330,7 @@ fn is_portable_exe_path(exe: &Path, local_appdata: Option<&std::ffi::OsStr>) -> 
 /// Downloads a SHA-256-verified `.msi` installer from GitHub Releases into
 /// `%TEMP%\frame-rust-updates\` without launching it yet (so the caller can shut down all
 /// running executables cleanly first).
+#[cfg(windows)]
 pub fn download_msi_with_progress<F>(
     msi_url: &str,
     msi_name: Option<&str>,
@@ -472,6 +503,35 @@ where
     Ok(dest)
 }
 
+/// Self-update is disabled on Linux: reports an `"error"` progress stage and returns the
+/// same message without touching the network.
+#[cfg(target_os = "linux")]
+pub fn download_msi_with_progress<F>(
+    _msi_url: &str,
+    _msi_name: Option<&str>,
+    _expected_size_bytes: Option<u64>,
+    _expected_sha256: Option<&str>,
+    _sha256sums_url: Option<&str>,
+    mut on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(UpdateDownloadProgress),
+{
+    on_progress(UpdateDownloadProgress {
+        stage: "error".to_string(),
+        percent: 0,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        message: LINUX_NO_SELF_UPDATE.to_string(),
+    });
+    Err(LINUX_NO_SELF_UPDATE.to_string())
+}
+
+/// Message shown when an install is requested on Linux.
+#[cfg(target_os = "linux")]
+const LINUX_NO_SELF_UPDATE: &str = "Self-update is not available on Linux. Download the new version from the releases page or update through your package manager.";
+
+#[cfg(any(windows, test))]
 /// PowerShell helper script run detached (`CREATE_NO_WINDOW`) after `frame-rust.exe` tears down
 /// its workers, tray, and mutex. Waits for `FRAME_UPDATE_PID` and any remaining `frame-tools`
 /// processes to exit so zero files are locked, runs `msiexec.exe /i <msi> /passive /norestart`,
@@ -557,6 +617,7 @@ if ($targetExe) {
 #[cfg(windows)]
 const UPDATER_CREATION_FLAGS: u32 = 0x0800_0000 | 0x0000_0200; // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
 
+#[cfg(windows)]
 fn resolve_powershell_exe() -> PathBuf {
     if let Some(sys_root) = std::env::var_os("SystemRoot") {
         let full = PathBuf::from(sys_root)
@@ -577,6 +638,7 @@ fn resolve_powershell_exe() -> PathBuf {
 ///
 /// Must be called ONLY right before `frame-rust.exe` terminates (after stopping workers,
 /// closing UI/tray, and dropping the single-instance mutex).
+#[cfg(windows)]
 pub fn launch_detached_msi_upgrade(
     msi_path: &Path,
     wait_pid: u32,
@@ -646,6 +708,16 @@ pub fn launch_detached_msi_upgrade(
     Ok(())
 }
 
+/// Self-update is disabled on Linux; always returns an explanatory error.
+#[cfg(target_os = "linux")]
+pub fn launch_detached_msi_upgrade(
+    _msi_path: &Path,
+    _wait_pid: u32,
+    _relaunch_exe: Option<&Path>,
+) -> Result<(), String> {
+    Err(LINUX_NO_SELF_UPDATE.to_string())
+}
+
 fn parse_trusted_github_https_url(url: &str) -> Result<(String, String), String> {
     let rest = url
         .trim()
@@ -686,6 +758,7 @@ fn parse_github_sha256_digest(digest: &str) -> Option<String> {
     normalize_sha256_hex(rest)
 }
 
+#[cfg(any(windows, test))]
 fn parse_sha256sums_entry(text: &str, filename: &str) -> Option<String> {
     for line in text.lines() {
         let mut parts = line.split_whitespace();
@@ -704,6 +777,7 @@ fn parse_sha256sums_entry(text: &str, filename: &str) -> Option<String> {
 }
 
 /// Pure-Rust FIPS 180-4 SHA-256 returning a lowercase 64-character hex digest.
+#[cfg(any(windows, test))]
 #[must_use]
 fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
@@ -783,14 +857,17 @@ fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
+#[cfg(windows)]
 struct OwnedWinHttp(*mut c_void);
 
+#[cfg(windows)]
 impl OwnedWinHttp {
     fn new(ptr: *mut c_void) -> Option<Self> {
         if ptr.is_null() { None } else { Some(Self(ptr)) }
     }
 }
 
+#[cfg(windows)]
 impl Drop for OwnedWinHttp {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -802,6 +879,7 @@ impl Drop for OwnedWinHttp {
     }
 }
 
+#[cfg(windows)]
 fn encode_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -810,6 +888,49 @@ fn winhttp_https_get_bytes(host: &str, path: &str, github_api: bool) -> Result<V
     winhttp_https_get_bytes_streaming(host, path, github_api, 0, |_, _| {})
 }
 
+#[cfg(target_os = "linux")]
+fn winhttp_https_get_bytes_streaming<F>(
+    host: &str,
+    path: &str,
+    github_api: bool,
+    fallback_total: u64,
+    mut on_chunk: F,
+) -> Result<Vec<u8>, String>
+where
+    F: FnMut(u64, u64),
+{
+    use crate::linux::http::{self, HttpError};
+
+    let options = http::Options {
+        user_agent: concat!(
+            "frame-rust/",
+            env!("CARGO_PKG_VERSION"),
+            " (X11; Linux x86_64)"
+        ),
+        accept: github_api.then_some("application/vnd.github+json"),
+        accept_on_redirect: false,
+        max_bytes: 64 * 1024 * 1024,
+        truncate: false,
+        redirects: Some(parse_trusted_github_https_url),
+    };
+    let mut out = Vec::new();
+    http::get(host, path, &options, |chunk, total| {
+        out.extend_from_slice(chunk);
+        on_chunk(
+            out.len() as u64,
+            if total > 0 { total } else { fallback_total },
+        );
+        Ok(())
+    })
+    .map_err(|err| match err {
+        HttpError::Status(status) => format!("GitHub returned HTTP {status}"),
+        HttpError::TooLarge => "downloaded update exceeded 64 MiB safety limit".to_string(),
+        other => format!("HTTPS request failed: {other}"),
+    })?;
+    Ok(out)
+}
+
+#[cfg(windows)]
 fn winhttp_https_get_bytes_streaming<F>(
     host: &str,
     path: &str,
@@ -990,6 +1111,7 @@ where
     Err("HTTPS download failed after redirects".to_string())
 }
 
+#[cfg(windows)]
 fn query_winhttp_header_string(request: *mut c_void, query_flag: u32) -> Option<String> {
     let mut byte_len: u32 = 0;
     // SAFETY: Probing required buffer length by passing `None` buffer.
@@ -1117,6 +1239,24 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_never_self_updates() {
+        assert!(is_portable_install());
+        let release = r#"{"tag_name":"v99.0.0","html_url":"https://github.com/aliumutidiz/frame-rust/releases/tag/v99.0.0","assets":[{"name":"a.msi","browser_download_url":"https://github.com/aliumutidiz/frame-rust/releases/download/v99.0.0/a.msi","size":1}]}"#;
+        let result = without_installer(parse_github_release_json(release, "2.0.0"));
+        assert!(result.update_available);
+        assert!(result.msi_url.is_none() && result.msi_name.is_none());
+        assert!(result.release_url.is_some());
+        let mut stages = Vec::new();
+        let err = download_msi_with_progress("", None, None, None, None, |p| stages.push(p.stage))
+            .unwrap_err();
+        assert_eq!(err, LINUX_NO_SELF_UPDATE);
+        assert_eq!(stages, ["error"]);
+        assert!(launch_detached_msi_upgrade(Path::new("/tmp/a.msi"), 1, None).is_err());
+    }
+
+    #[cfg(windows)]
     #[test]
     fn detects_portable_zip_install_outside_msi_directory() {
         let local = std::ffi::OsStr::new(r"C:\Users\Alice\AppData\Local");
