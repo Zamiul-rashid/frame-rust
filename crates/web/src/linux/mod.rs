@@ -5,3 +5,4 @@
 //! `gtk-layer-shell` background surface. The desktop host's own surface is never mapped.
 pub(crate) mod media;
 pub(crate) mod paths;
+mod server;

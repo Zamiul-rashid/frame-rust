@@ -1102,6 +1102,7 @@ dependencies = [
  "libloading 0.9.1",
  "raw-window-handle",
  "serde_json",
+ "sha2",
  "tracing",
  "windows 0.62.2",
  "wry",
