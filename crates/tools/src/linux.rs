@@ -5,7 +5,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -16,6 +18,7 @@ use frame_video::{
     MPV_END_FILE_REASON_ERROR, MpvEventKind, MpvLibrary, MpvRenderBackend, VideoPlayer,
     VideoPlayerConfig,
 };
+use rustix::process::{Pid, Signal, kill_process_group, set_parent_process_death_signal};
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::{Layer, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
@@ -280,6 +283,75 @@ pub(crate) fn mute_log() {
     LOG_MUTED.store(true, Ordering::Release);
 }
 
+/// Puts `cmd` in its own process group and has the kernel kill it if this worker dies.
+pub(crate) fn isolate_process_group(cmd: &mut Command) {
+    cmd.process_group(0);
+    // SAFETY: the closure runs between `fork` and `exec` and only makes the async-signal-safe
+    // `prctl(PR_SET_PDEATHSIG)` system call.
+    unsafe {
+        cmd.pre_exec(|| set_parent_process_death_signal(Some(Signal::KILL)).map_err(Into::into));
+    }
+}
+
+/// Kills process group `$1` once stdin reaches end of file, which happens when the worker closes
+/// the pipe or dies for any reason, `SIGKILL` included.
+const WATCHER_SCRIPT: &str = r#"read -r _; kill -s KILL -- "-$1" 2>/dev/null"#;
+
+/// Starts the watcher for `group`, in its own process group so a group kill of the worker misses it.
+fn spawn_watcher(group: Pid) -> io::Result<Child> {
+    Command::new("/bin/sh")
+        .args(["-c", WATCHER_SCRIPT, "frame-group-watcher"])
+        .arg(group.as_raw_nonzero().to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+}
+
+/// Linux counterpart of the Windows Job Object: dropping it kills the child's process group, and a
+/// small `sh` watcher does the same if the worker is killed before it can.
+///
+/// The child must have been spawned after [`isolate_process_group`]. A descendant that moves itself
+/// to another process group or session escapes both.
+#[derive(Debug, Default)]
+pub(crate) struct KillOnCloseJob {
+    group: Cell<Option<Pid>>,
+    watcher: RefCell<Option<Child>>,
+}
+
+impl KillOnCloseJob {
+    /// Creates an empty job.
+    pub(crate) fn create() -> io::Result<Self> {
+        Ok(Self::default())
+    }
+
+    /// Adopts the process group led by `child`.
+    pub(crate) fn assign_child(&self, child: &Child) -> io::Result<()> {
+        let group = Pid::from_child(child);
+        self.group.set(Some(group));
+        let watcher = spawn_watcher(group).inspect_err(|err| {
+            tracing::warn!(error = %err, "no watcher; helpers may outlive a killed worker");
+        })?;
+        *self.watcher.borrow_mut() = Some(watcher);
+        Ok(())
+    }
+}
+
+impl Drop for KillOnCloseJob {
+    fn drop(&mut self) {
+        if let Some(group) = self.group.take() {
+            // `ESRCH` only means every member already exited.
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+        // Killed before its pipe closes, so it never signals a group id that may be reused.
+        if let Some(mut watcher) = self.watcher.get_mut().take() {
+            let _ = watcher.kill();
+            let _ = watcher.wait();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader};
@@ -296,6 +368,27 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_watcher_pipe_kills_the_group() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo started; wait"])
+            .stdout(Stdio::piped());
+        isolate_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let mut watcher = spawn_watcher(Pid::from_child(&child)).unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        // What the kernel does with the pipe when the worker is killed.
+        drop(watcher.stdin.take());
+        let started = Instant::now();
+        line.clear();
+        assert_eq!(out.read_line(&mut line).unwrap(), 0);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(!child.wait().unwrap().success());
+        assert!(watcher.wait().unwrap().success());
+    }
+
+    #[test]
     fn log_filter_defaults_to_warnings() {
         for spec in [None, Some("not a filter="), Some("frame_video=trace")] {
             let filter = log_filter(spec);
@@ -305,5 +398,26 @@ mod tests {
             log_filter(Some("debug")).default_level(),
             Some(LevelFilter::DEBUG)
         );
+    }
+
+    #[test]
+    fn dropping_the_job_kills_grandchildren() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo started; wait"])
+            .stdout(Stdio::piped());
+        isolate_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let job = KillOnCloseJob::create().unwrap();
+        job.assign_child(&child).unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        drop(job);
+        // The pipe only reaches end of file once the grandchild `sleep` is gone too.
+        let started = Instant::now();
+        line.clear();
+        assert_eq!(out.read_line(&mut line).unwrap(), 0);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(!child.wait().unwrap().success());
     }
 }

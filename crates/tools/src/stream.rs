@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -21,9 +22,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use frame_audio::OtherAudioMonitor;
+#[cfg(windows)]
+use frame_desktop_host::KillOnCloseJob;
 use frame_desktop_host::{
-    DesktopHost, DesktopHostConfig, FullscreenPauseScope, KillOnCloseJob, PausePolicy,
-    SurfaceCompositionHint, enable_per_monitor_dpi_awareness,
+    DesktopHost, DesktopHostConfig, FullscreenPauseScope, PausePolicy, SurfaceCompositionHint,
+    enable_per_monitor_dpi_awareness,
 };
 use frame_scene::{
     AppSettings, STREAM_MANIFEST_FILE, STREAM_TELEMETRY_PREFIX, StreamManifest, StreamTelemetry,
@@ -35,9 +38,20 @@ use frame_video::{
 };
 use serde_json::Value;
 
+#[cfg(target_os = "linux")]
+use crate::linux::KillOnCloseJob;
 use crate::{build_pause_policy, has_flag, install_ctrlc_flag, parse_opt_u64_flag, parse_str_flag};
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const LIBMPV_MISSING: &str = "Direct YouTube streaming requires libmpv-2.dll (not found). Install a release build with libmpv-2.dll, or use Download & Save instead.";
+#[cfg(target_os = "linux")]
+const LIBMPV_MISSING: &str = "Direct YouTube streaming requires libmpv.so.2 (not found). Install your distribution's libmpv package (Ubuntu: `libmpv2`), or use Download & Save instead.";
+#[cfg(windows)]
+const YTDLP_MISSING: &str = "yt-dlp is not installed. Install it externally (for example: `winget install yt-dlp.yt-dlp`), or set FRAME_YTDLP_PATH.";
+#[cfg(target_os = "linux")]
+const YTDLP_MISSING: &str = "yt-dlp is not installed. Install it with your package manager or pipx (Ubuntu: `sudo apt install yt-dlp`), or set FRAME_YTDLP_PATH.";
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 64 * 1024;
@@ -155,14 +169,10 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
     };
 
     // Direct streaming strictly requires libmpv (WebView2 cannot play split DASH / YouTube HLS).
-    let mpv_lib = MpvLibrary::load(mpv_dll).map_err(|_| {
-        "Direct YouTube streaming requires libmpv-2.dll (not found). Install a release build with libmpv-2.dll, or use Download & Save instead.".to_string()
-    })?;
+    let mpv_lib = MpvLibrary::load(mpv_dll).map_err(|_| LIBMPV_MISSING.to_string())?;
 
     // Check yt-dlp up front with a clear message.
-    let ytdlp_path = find_external_ytdlp().ok_or_else(|| {
-        "yt-dlp is not installed. Install it externally (for example: `winget install yt-dlp.yt-dlp`), or set FRAME_YTDLP_PATH.".to_string()
-    })?;
+    let ytdlp_path = find_external_ytdlp().ok_or_else(|| YTDLP_MISSING.to_string())?;
 
     let stop = install_ctrlc_flag()?;
 
@@ -172,13 +182,21 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
     let mut prefer_hls = true;
     let mut resolved = match resolve_stream_url(&ytdlp_path, &manifest, &stop, prefer_hls) {
         Ok(s) => s,
+        // Stopping during the resolve (`SIGTERM`) is a clean exit, not a failure.
+        #[cfg(target_os = "linux")]
+        Err(_) if stop.load(Ordering::Acquire) => return Ok(()),
         Err(err) if err.kind == ResolveErrorKind::Transient && !stop.load(Ordering::Acquire) => {
             eprintln!(
                 "HLS resolve failed ({}); retrying with HTTPS fallback.",
                 err.message
             );
             prefer_hls = false;
-            resolve_stream_url(&ytdlp_path, &manifest, &stop, prefer_hls).map_err(|e| e.message)?
+            match resolve_stream_url(&ytdlp_path, &manifest, &stop, prefer_hls) {
+                Ok(s) => s,
+                #[cfg(target_os = "linux")]
+                Err(_) if stop.load(Ordering::Acquire) => return Ok(()),
+                Err(e) => return Err(e.message),
+            }
         }
         Err(err) => return Err(err.message),
     };
@@ -238,8 +256,14 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
         if !is_audio_owner {
             cfg.muted = true;
         }
-        let player = VideoPlayer::attach_to_hwnd(&mpv_lib, win.hwnd_isize(), cfg)
-            .map_err(|e| e.to_string())?;
+        let player = VideoPlayer::attach_to_window(
+            &mpv_lib,
+            win,
+            win.monitor().bounds.width(),
+            win.monitor().bounds.height(),
+            cfg,
+        )
+        .map_err(|e| e.to_string())?;
         if let Some(ref ua) = resolved.user_agent {
             let _ = player.set_user_agent(ua);
         }
@@ -301,6 +325,16 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
                 players.remove(removed);
                 pending_audio.remove(removed);
             }
+            for updated in &events.topology_diff.updated {
+                if let (Some(player), Some(win)) = (
+                    players.get(&updated.device_name),
+                    host.windows()
+                        .iter()
+                        .find(|w| w.monitor().device_name == updated.device_name),
+                ) {
+                    player.resize(win.monitor().bounds.width(), win.monitor().bounds.height());
+                }
+            }
             for added in &events.topology_diff.added {
                 if let Some(win) = host
                     .windows()
@@ -309,8 +343,14 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
                 {
                     let mut cfg = player_cfg.clone();
                     cfg.muted = true; // Additional hot-plugged monitor stays muted to avoid echo.
-                    let player = VideoPlayer::attach_to_hwnd(&mpv_lib, win.hwnd_isize(), cfg)
-                        .map_err(|e| e.to_string())?;
+                    let player = VideoPlayer::attach_to_window(
+                        &mpv_lib,
+                        win,
+                        win.monitor().bounds.width(),
+                        win.monitor().bounds.height(),
+                        cfg,
+                    )
+                    .map_err(|e| e.to_string())?;
                     if let Some(ref ua) = resolved.user_agent {
                         let _ = player.set_user_agent(ua);
                     }
@@ -361,7 +401,10 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
                     }
                     MpvEventKind::FileLoaded => {
                         consecutive_failures = 0;
-                        next_retry_at = None;
+                        // Linux keeps the delay of a refresh that another monitor's error queued.
+                        if cfg!(windows) || !needs_refresh {
+                            next_retry_at = None;
+                        }
                         loaded_once_on_protocol = true;
                         tried_alternate_protocol = false;
                         if pending_audio.remove(name).unwrap_or(false)
@@ -373,7 +416,8 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
                                 manifest.video_id
                             );
                         }
-                        if !revealed {
+                        // Linux waits for a decoded frame instead (below the event loop).
+                        if cfg!(windows) && !revealed {
                             revealed = true;
                             host.reveal_windows();
                             if let Some(ref ev_name) = ready_event {
@@ -424,9 +468,23 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
             }
         }
 
+        #[cfg(target_os = "linux")]
+        if !revealed && crate::linux::all_presented(&players) {
+            revealed = true;
+            host.reveal_windows();
+            if let Some(ref ev_name) = ready_event {
+                frame_desktop_host::signal_named_event(ev_name);
+            }
+            frame_desktop_host::lower_process_priority_below_normal();
+        }
+
         // Reveal fallback in case initial buffering takes >8s so overlap hotswap still finishes cleanly.
         if !revealed && start.elapsed() >= Duration::from_secs(8) {
             revealed = true;
+            #[cfg(target_os = "linux")]
+            if ready_event.is_some() {
+                tracing::warn!("no stream frame after 8 s; signaling ready anyway");
+            }
             host.reveal_windows();
             if let Some(ref ev_name) = ready_event {
                 frame_desktop_host::signal_named_event(ev_name);
@@ -437,7 +495,11 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
         if !logged_hwdec && revealed && start.elapsed() >= Duration::from_secs(3) {
             for (name, player) in &players {
                 let st = player.query_stats();
-                if st.video_width.is_some() || start.elapsed() >= Duration::from_secs(8) {
+                // Linux prints only once a size is known: after a refresh that never played,
+                // the elapsed time is long past and the line would claim `0x0` is playing.
+                if st.video_width.is_some()
+                    || (cfg!(windows) && start.elapsed() >= Duration::from_secs(8))
+                {
                     logged_hwdec = true;
                     eprintln!(
                         "Stream playing [{name}] yt-{}: {}x{} @ {:.0}fps codec={} proto={} hwdec={} vo={}",
@@ -577,7 +639,10 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
             }
         }
 
+        #[cfg(windows)]
         host.wait_for_events(500);
+        #[cfg(target_os = "linux")]
+        host.wait_for_events(if revealed { 500 } else { 50 });
     }
 
     if let Some(ref mut mon) = other_audio_mon {
@@ -612,8 +677,11 @@ fn resolve_stream_url(
     let format_sort = format!("res:{},fps", quality.max_height());
 
     let mut cmd = Command::new(ytdlp_path);
-    cmd.creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    #[cfg(target_os = "linux")]
+    crate::linux::isolate_process_group(&mut cmd);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env_remove("PYTHONPATH")
@@ -931,6 +999,82 @@ mod tests {
             classify_ytdlp_error("ERROR: Unable to download webpage: timed out").kind,
             ResolveErrorKind::Transient
         );
+    }
+
+    /// Runs `resolve_stream_url` against a shell script standing in for `yt-dlp`.
+    #[cfg(target_os = "linux")]
+    fn resolve_with_fake_ytdlp(
+        tag: &str,
+        body: &str,
+        stop: &Arc<AtomicBool>,
+    ) -> (std::path::PathBuf, Result<ResolvedStream, ResolveError>) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("frame-ytdlp-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("yt-dlp");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ndir='{}'\n{body}\n", dir.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let manifest = StreamManifest {
+            schema_version: 1,
+            provider: "youtube".to_string(),
+            video_id: "aaaaaaaaaaa".to_string(),
+            source_url: "https://www.youtube.com/watch?v=aaaaaaaaaaa".to_string(),
+            quality: "1080p".to_string(),
+            include_audio: false,
+            is_live: false,
+            title: "fake".to_string(),
+            channel: String::new(),
+        };
+        let mut result = resolve_stream_url(&script, &manifest, stop, true);
+        // Another test's fork can briefly hold the fresh script open for writing (`ETXTBSY`).
+        for _ in 0..20 {
+            match &result {
+                Err(err) if err.message.contains("Text file busy") => {}
+                _ => break,
+            }
+            thread::sleep(Duration::from_millis(50));
+            result = resolve_stream_url(&script, &manifest, stop, true);
+        }
+        (dir, result)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fake_ytdlp_resolves_and_gets_the_url_after_a_separator() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let body = r#"printf '%s\n' "$@" > "$dir/args"
+echo '{"url":"https://rr1.googlevideo.com/videoplayback?x=1","is_live":false}'"#;
+        let (dir, result) = resolve_with_fake_ytdlp("ok", body, &stop);
+        assert_eq!(
+            result.unwrap().video_url,
+            "https://rr1.googlevideo.com/videoplayback?x=1"
+        );
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert!(args.contains("--\nhttps://www.youtube.com/watch?v=aaaaaaaaaaa\n"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stopping_the_resolver_kills_the_whole_process_group() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&stop);
+        let stopper = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            trigger.store(true, Ordering::Release);
+        });
+        let started = Instant::now();
+        // The grandchild keeps the pipes open: only killing the group lets the readers finish.
+        let (dir, result) = resolve_with_fake_ytdlp("stop", "sleep 60 &\nwait", &stop);
+        stopper.join().unwrap();
+        assert_eq!(result.unwrap_err().message, "Stopped.");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

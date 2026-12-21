@@ -9,7 +9,7 @@ mod phase3;
 mod phase4a;
 mod phase4b;
 mod phase5;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod stream;
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -89,9 +89,9 @@ fn main() -> ExitCode {
         "run-video" => cmd_run_video(&args[1..]),
         #[cfg(any(windows, target_os = "linux"))]
         "video-thumb" => cmd_video_thumb(&args[1..]),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         "run-stream" => stream::cmd_run_stream(&args[1..]),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         "probe-libmpv" => stream::cmd_probe_libmpv(&args[1..]),
         #[cfg(windows)]
         "bench-video" => cmd_bench_video(&args[1..]),
@@ -868,17 +868,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.eq_ignore_ascii_case(frame_scene::STREAM_MANIFEST_FILE))
     {
-        #[cfg(windows)]
-        {
-            return stream::cmd_run_stream(args);
-        }
-        #[cfg(not(windows))]
-        {
-            return Err(
-                "YouTube stream wallpapers (`run-stream`) are currently supported on Windows only."
-                    .to_string(),
-            );
-        }
+        return stream::cmd_run_stream(args);
     }
     let flag_args = &args[1..];
 
