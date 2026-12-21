@@ -2157,6 +2157,9 @@ impl SceneRenderer {
         let mut skipped_layers = Vec::new();
         let mut nodes: Vec<SceneNode> = Vec::new();
         let mut node_doc_indices: Vec<usize> = Vec::new();
+        // `scene.json` object index of each node. `node_doc_indices` counts only named objects
+        // (dynamic-layer ordering), so it cannot be used to look objects up.
+        let mut node_obj_indices: Vec<usize> = Vec::new();
         let mut lights: Vec<SceneLight> = Vec::new();
         let mut sound_specs: Vec<SoundLayerSpec> = Vec::new();
         let mut script_engine: Option<SceneScriptEngine> = None;
@@ -2238,6 +2241,7 @@ impl SceneRenderer {
                             &mut stats,
                         );
                         node_doc_indices.push(doc_layer_idx);
+                        node_obj_indices.push(idx);
                         nodes.push(SceneNode::ScriptController(Box::new(
                             PreparedScriptController {
                                 name: obj.name.clone(),
@@ -2511,6 +2515,7 @@ impl SceneRenderer {
                     LayerTimelines::from_object(obj, init_vis, origin, scale, angles, color, alpha);
                 stats.models_3d_loaded += 1;
                 node_doc_indices.push(doc_layer_idx);
+                node_obj_indices.push(idx);
                 nodes.push(SceneNode::Model3D(Box::new(PreparedModel3D {
                     name: obj.name.clone(),
                     visible: Cell::new(init_vis),
@@ -2638,6 +2643,7 @@ impl SceneRenderer {
                         obj, init_vis, origin, scale, angles, color, alpha,
                     );
                     node_doc_indices.push(doc_layer_idx);
+                    node_obj_indices.push(idx);
                     nodes.push(SceneNode::Particle(Box::new(PreparedParticleNode {
                         name: obj.name.clone(),
                         visible: Cell::new(init_vis),
@@ -2832,6 +2838,7 @@ impl SceneRenderer {
                                 );
                                 stats.texts_loaded += 1;
                                 node_doc_indices.push(doc_layer_idx);
+                                node_obj_indices.push(idx);
                                 nodes.push(SceneNode::Image(Box::new(PreparedLayer {
                                     name: obj.name.clone(),
                                     visible: Cell::new(init_vis),
@@ -2872,6 +2879,7 @@ impl SceneRenderer {
                             );
                             stats.texts_loaded += 1;
                             node_doc_indices.push(doc_layer_idx);
+                            node_obj_indices.push(idx);
                             nodes.push(SceneNode::Text(Box::new(PreparedTextLayer {
                                 name: obj.name.clone(),
                                 visible: Cell::new(init_vis),
@@ -2912,6 +2920,7 @@ impl SceneRenderer {
                         );
                         stats.texts_loaded += 1;
                         node_doc_indices.push(doc_layer_idx);
+                        node_obj_indices.push(idx);
                         nodes.push(SceneNode::Text(Box::new(PreparedTextLayer {
                             name: obj.name.clone(),
                             visible: Cell::new(init_vis),
@@ -3983,6 +3992,7 @@ impl SceneRenderer {
             }
 
             node_doc_indices.push(doc_layer_idx);
+            node_obj_indices.push(idx);
             nodes.push(SceneNode::Image(Box::new(PreparedLayer {
                 name: obj.name.clone(),
                 visible: Cell::new(init_vis),
@@ -4020,8 +4030,8 @@ impl SceneRenderer {
         // Build live parent-child & `.mdl` `MDAT` puppet-attachment transform graph across all
         // `scene.json` objects with an `id`, linking each entry to its prepared `SceneNode` when present.
         let mut node_index_by_doc_idx: HashMap<usize, usize> =
-            HashMap::with_capacity(node_doc_indices.len());
-        for (ni, &doc_idx) in node_doc_indices.iter().enumerate() {
+            HashMap::with_capacity(node_obj_indices.len());
+        for (ni, &doc_idx) in node_obj_indices.iter().enumerate() {
             node_index_by_doc_idx.insert(doc_idx, ni);
         }
         let mut transform_entries: Vec<SceneTransformEntry> = Vec::new();
@@ -4061,7 +4071,7 @@ impl SceneRenderer {
             });
             transform_by_id.insert(id, entry_idx);
         }
-        let node_parents: Vec<Option<(u64, Option<String>)>> = node_doc_indices
+        let node_parents: Vec<Option<(u64, Option<String>)>> = node_obj_indices
             .iter()
             .map(|&doc_idx| {
                 doc.objects
