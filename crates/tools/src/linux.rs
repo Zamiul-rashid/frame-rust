@@ -44,6 +44,46 @@ fn unknown_monitor_message(name: &str, available: &[&str]) -> String {
     format!("unknown monitor `{name}` (connected monitors: {list})")
 }
 
+/// `frame-tools probe-desktop`: lists Wayland outputs and the shell backend a worker would use.
+///
+/// Creating the host checks the GNOME Shell extension; its windows are never painted, so nothing
+/// appears on screen.
+pub(crate) fn cmd_probe_desktop() -> Result<(), String> {
+    for var in ["XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "WAYLAND_DISPLAY"] {
+        let value = std::env::var(var).unwrap_or_else(|_| "<unset>".to_string());
+        println!("{var}: {value}");
+    }
+    let monitors = enumerate_monitors().map_err(|e| e.to_string())?;
+    println!("Active monitors ({}):", monitors.len());
+    for m in &monitors {
+        println!(
+            "  {} [primary={}] bounds=({}, {})..({}, {}) [{}x{}] scale={:.0}%",
+            m.device_name,
+            m.is_primary,
+            m.bounds.left,
+            m.bounds.top,
+            m.bounds.right,
+            m.bounds.bottom,
+            m.bounds.width(),
+            m.bounds.height(),
+            m.scale_factor() * 100.0
+        );
+    }
+    let host = DesktopHost::new(DesktopHostConfig {
+        pause_policy: PausePolicy::disabled(),
+        enable_raw_mouse_input: false,
+        ..DesktopHostConfig::default()
+    })
+    .map_err(|e| format!("no usable wallpaper backend: {e}"))?;
+    println!("Backend: {:?}", host.embed_target().mode);
+    println!("{}", host.embed_target().snapshot);
+    println!(
+        "Wallpaper windows that would be created: {}",
+        host.windows().len()
+    );
+    Ok(())
+}
+
 /// The ready event is sent after this long even without a frame, so a slow source cannot keep the
 /// previous wallpaper worker alive until the UI's own deadline.
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(8);

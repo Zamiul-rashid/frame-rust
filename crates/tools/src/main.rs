@@ -74,6 +74,8 @@ fn main() -> ExitCode {
     let result = match cmd {
         #[cfg(windows)]
         "probe-desktop" => cmd_probe_desktop(),
+        #[cfg(target_os = "linux")]
+        "probe-desktop" => linux::cmd_probe_desktop(),
         #[cfg(windows)]
         "test-gdi-embed" => {
             let secs = parse_u64_flag(&args[1..], "--seconds", 2);
