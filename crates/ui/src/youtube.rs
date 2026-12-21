@@ -11,6 +11,9 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Read};
+#[cfg(target_os = "linux")]
+use std::os::unix::process::CommandExt;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -27,9 +30,13 @@ use image::codecs::jpeg::JpegEncoder;
 use serde::Serialize;
 use serde_json::Value;
 
+#[cfg(target_os = "linux")]
+use crate::linux::process::{ProcessGroupGuard as OwnedJobObject, resolve_worker_executable};
 use crate::sources::{download_youtube_thumbnail_bytes, external_downloads_dir};
-use crate::supervisor::OwnedJobObject;
+#[cfg(windows)]
+use crate::supervisor::{OwnedJobObject, resolve_worker_executable};
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(8);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
@@ -131,9 +138,17 @@ pub struct YouTubeDownloadOutcome {
 }
 
 /// Friendly error message shown whenever `yt-dlp` is not installed externally.
+#[cfg(windows)]
 #[must_use]
 pub fn missing_ytdlp_message() -> &'static str {
     "yt-dlp is not installed. Install it externally (for example: `winget install yt-dlp.yt-dlp`), or set FRAME_YTDLP_PATH, then click Recheck."
+}
+
+/// Friendly error message shown whenever `yt-dlp` is not installed externally.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn missing_ytdlp_message() -> &'static str {
+    "yt-dlp is not installed. Install it with your package manager or `pipx install yt-dlp` (~/.local/bin is searched), or set FRAME_YTDLP_PATH, then click Recheck."
 }
 
 /// Probes whether external `yt-dlp`, optional `ffmpeg`, and `libmpv-2.dll` are available.
@@ -176,13 +191,13 @@ pub fn check_ytdlp_status() -> YouTubeToolStatus {
 /// Checks `libmpv-2.dll` availability via `frame-tools probe-libmpv` so `frame-ui` never
 /// duplicates DLL search paths.
 fn probe_libmpv_available() -> bool {
-    let worker = crate::supervisor::resolve_worker_executable();
+    let worker = resolve_worker_executable();
     if !worker.is_file() {
         return false;
     }
     let mut cmd = Command::new(worker);
-    cmd.creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
+    detach_console(&mut cmd);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .arg("probe-libmpv");
@@ -214,6 +229,12 @@ pub fn save_youtube_stream_wallpaper(
 
     let res = (|| -> Result<PathBuf, String> {
         if !probe_libmpv_available() {
+            #[cfg(target_os = "linux")]
+            return Err(
+                "Direct YouTube streaming requires libmpv.so.2 (not found). Install your distribution's libmpv package, or click Download & Save for smaller videos."
+                    .to_string(),
+            );
+            #[cfg(windows)]
             return Err(
                 "Direct YouTube streaming requires libmpv-2.dll (not found). Use a release build with libmpv-2.dll, or click Download & Save for smaller videos."
                     .to_string(),
@@ -361,6 +382,10 @@ where
             );
         }
         title_out = preview.title.clone();
+
+        // Staging folders left by a quit or killed UI can hold hundreds of megabytes.
+        #[cfg(target_os = "linux")]
+        crate::linux::process::remove_stale_download_folders(&external_downloads_dir());
 
         let target_dir = external_downloads_dir().join(&parsed.folder_slug);
         let stage_dir = target_dir.join(format!("tmp-{}", std::process::id()));
@@ -529,10 +554,23 @@ where
     }
 }
 
+/// Keeps a helper from opening a console window.
+#[cfg(windows)]
+fn detach_console(cmd: &mut Command) {
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// Starts a helper in its own process group so cancellation also kills its children
+/// (PyInstaller bootloader, `ffmpeg`).
+#[cfg(target_os = "linux")]
+fn detach_console(cmd: &mut Command) {
+    cmd.process_group(0);
+}
+
 fn base_ytdlp_command(ytdlp_path: &Path, work_dir: Option<&Path>) -> Command {
     let mut cmd = Command::new(ytdlp_path);
-    cmd.creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
+    detach_console(&mut cmd);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env_remove("PYTHONPATH")

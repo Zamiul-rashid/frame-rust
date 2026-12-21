@@ -26,7 +26,6 @@ pub mod updater;
 #[cfg(windows)]
 pub mod window;
 pub mod workshop;
-#[cfg(windows)]
 pub mod youtube;
 
 /// Returns the per-user diagnostics log directory (`%LOCALAPPDATA%\frame-rust\logs`).
