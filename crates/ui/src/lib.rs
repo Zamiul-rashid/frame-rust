@@ -29,7 +29,6 @@ pub mod supervisor;
 pub mod updater;
 #[cfg(windows)]
 pub mod window;
-#[cfg(windows)]
 pub mod workshop;
 #[cfg(windows)]
 pub mod youtube;

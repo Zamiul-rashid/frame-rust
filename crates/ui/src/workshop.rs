@@ -8,19 +8,24 @@
 //! automatically in `Installed`.
 
 use std::collections::BTreeSet;
+#[cfg(windows)]
 use std::ffi::c_void;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(windows)]
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WinHttpCloseHandle, WinHttpConnect,
     WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpReadData,
     WinHttpReceiveResponse, WinHttpSendRequest,
 };
+#[cfg(windows)]
 use windows::Win32::UI::Shell::ShellExecuteW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
 const STEAM_HOST: &str = "steamcommunity.com";
@@ -110,14 +115,17 @@ pub struct WorkshopPageResult {
 }
 
 /// RAII wrapper around a WinHTTP `HINTERNET` (`*mut c_void`) handle.
+#[cfg(windows)]
 struct OwnedWinHttp(*mut c_void);
 
+#[cfg(windows)]
 impl OwnedWinHttp {
     fn new(ptr: *mut c_void) -> Option<Self> {
         if ptr.is_null() { None } else { Some(Self(ptr)) }
     }
 }
 
+#[cfg(windows)]
 impl Drop for OwnedWinHttp {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -202,6 +210,7 @@ pub fn fetch_workshop_page(
 
 /// Launches a validated `steam://` or `https://` URI using Win32 `ShellExecuteW` so the
 /// target application (Steam client or default browser) activates cleanly in the foreground.
+#[cfg(windows)]
 pub fn open_external_uri(uri: &str) -> Result<(), String> {
     let trimmed = uri.trim();
     if !(trimmed.starts_with("steam://") || trimmed.starts_with("https://")) {
@@ -227,6 +236,12 @@ pub fn open_external_uri(uri: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Launches a validated `steam://` or `https://` URI with `xdg-open` (no shell involved).
+#[cfg(target_os = "linux")]
+pub fn open_external_uri(uri: &str) -> Result<(), String> {
+    crate::linux::open::open_uri(uri)
 }
 
 /// Opens a Steam Workshop item directly in the user's installed Steam client via `steam://` URI
@@ -431,6 +446,45 @@ impl WorkshopFolderWatcher {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn winhttp_https_get(host: &str, path: &str) -> Result<String, String> {
+    use crate::linux::http::{self, HttpError};
+
+    let options = http::Options {
+        user_agent: concat!(
+            "frame-rust/",
+            env!("CARGO_PKG_VERSION"),
+            " (X11; Linux x86_64)"
+        ),
+        accept: None,
+        accept_on_redirect: false,
+        max_bytes: 4 * 1024 * 1024,
+        truncate: true,
+        redirects: Some(checked_redirect),
+    };
+    let mut body = Vec::with_capacity(128 * 1024);
+    http::get(host, path, &options, |chunk, _| {
+        body.extend_from_slice(chunk);
+        Ok(())
+    })
+    .map_err(|err| match err {
+        HttpError::Status(status) => format!("Steam Workshop returned HTTP {status}"),
+        other => format!("Failed to reach Steam Workshop: {other}"),
+    })?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Redirects may only stay on `https://steamcommunity.com`.
+#[cfg(target_os = "linux")]
+fn checked_redirect(url: &str) -> Result<(String, String), String> {
+    url.strip_prefix("https://")
+        .and_then(|rest| rest.strip_prefix(STEAM_HOST))
+        .filter(|path| path.starts_with('/'))
+        .map(|path| (STEAM_HOST.to_string(), path.to_string()))
+        .ok_or_else(|| format!("refusing redirect outside Steam Community: `{url}`"))
+}
+
+#[cfg(windows)]
 fn winhttp_https_get(host: &str, path: &str) -> Result<String, String> {
     let ua = encode_wide(concat!(
         "frame-rust/",
@@ -767,6 +821,7 @@ fn percent_encode(input: &str) -> String {
     out
 }
 
+#[cfg(windows)]
 fn encode_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }

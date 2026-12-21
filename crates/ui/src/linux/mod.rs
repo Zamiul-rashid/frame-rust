@@ -3,3 +3,4 @@
 //! worker discovery used in place of the Win32 APIs.
 
 pub(crate) mod http;
+pub(crate) mod open;
