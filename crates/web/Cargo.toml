@@ -15,6 +15,7 @@ serde_json = "1.0.157"
 tracing = "0.1.44"
 
 [target."cfg(windows)".dependencies]
+windows-core = "0.62.2"
 wry = { version = "0.58.2", default-features = false, features = ["os-webview", "devtools"] }
 
 [target."cfg(target_os = \"linux\")".dependencies]

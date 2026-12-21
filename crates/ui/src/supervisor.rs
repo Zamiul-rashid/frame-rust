@@ -5,7 +5,7 @@
 //! Scene, Video, Web, or Application wallpapers on each display simultaneously with 100%
 //! crash isolation and zero leaked processes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
@@ -252,8 +252,9 @@ impl WallpaperSupervisor {
                 }
             };
 
-        // Keep at most the latest displaced worker(s) overlapping; kill any older stale retiring ones.
-        self.terminate_retiring_children();
+        // Keep at most the latest displaced worker(s) overlapping on this display; kill any older
+        // stale retiring ones, but leave other displays' hand-offs running.
+        self.terminate_retiring_children(&key);
         if !old_children.is_empty() {
             let mut ready_opt = ready_event;
             let now = Instant::now();
@@ -418,11 +419,17 @@ impl WallpaperSupervisor {
         if self.retiring.is_empty() {
             return;
         }
-        let any_signaled = self.retiring.iter().any(|r| {
-            r.ready_event
-                .as_ref()
-                .is_some_and(OwnedNamedEvent::is_signaled)
-        });
+        // Only one worker displaced by a replacement holds its ready event, so match by display key.
+        let ready_keys: BTreeSet<String> = self
+            .retiring
+            .iter()
+            .filter(|r| {
+                r.ready_event
+                    .as_ref()
+                    .is_some_and(OwnedNamedEvent::is_signaled)
+            })
+            .map(|r| r.monitor_key.clone())
+            .collect();
         let mut idx = 0;
         while idx < self.retiring.len() {
             let r = &mut self.retiring[idx];
@@ -432,7 +439,8 @@ impl WallpaperSupervisor {
                 .is_none_or(|s| s.child.is_none());
             let timed_out = r.started_at.elapsed() >= RETIRING_WORKER_MAX_WAIT;
             let already_exited = matches!(r.child.try_wait(), Ok(Some(_)) | Err(_));
-            if already_exited || any_signaled || replacement_gone || timed_out {
+            let ready = ready_keys.contains(&r.monitor_key);
+            if already_exited || ready || replacement_gone || timed_out {
                 let mut retired = self.retiring.swap_remove(idx);
                 if !already_exited {
                     let _ = retired.child.kill();
@@ -578,15 +586,18 @@ impl WallpaperSupervisor {
         Ok(child)
     }
 
-    fn terminate_retiring_children(&mut self) {
-        for mut r in self.retiring.drain(..) {
+    /// Kills retiring workers that overlap `monitor_key` (`"default"` overlaps every display).
+    fn terminate_retiring_children(&mut self, monitor_key: &str) {
+        for mut r in self.retiring.extract_if(.., |r| {
+            monitor_key == "default" || r.monitor_key == "default" || r.monitor_key == monitor_key
+        }) {
             let _ = r.child.kill();
             let _ = r.child.wait();
         }
     }
 
     fn terminate_all_children(&mut self) {
-        self.terminate_retiring_children();
+        self.terminate_retiring_children("default");
         for slot in self.workers.values_mut() {
             terminate_slot(slot);
         }
@@ -684,5 +695,69 @@ mod tests {
         assert_eq!(st.worker_count, 0);
         assert!(st.pid.is_none());
         assert!(!st.paused);
+    }
+
+    fn idle_child() -> Child {
+        Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn idle child")
+    }
+
+    /// Supervisor with a replacement running and an old worker retiring on each of `keys`.
+    fn supervisor_mid_handoff(keys: &[&str]) -> WallpaperSupervisor {
+        let mut sup = WallpaperSupervisor::new();
+        for key in keys {
+            sup.workers.insert(
+                key.to_string(),
+                WorkerSlot {
+                    monitor_key: key.to_string(),
+                    wallpaper_path: PathBuf::new(),
+                    title: String::new(),
+                    child: Some(idle_child()),
+                },
+            );
+            let name = format!(
+                "Local\\frame-rust-test-{}-{key}-{:p}",
+                std::process::id(),
+                &sup
+            );
+            sup.retiring.push(RetiringWorker {
+                child: idle_child(),
+                monitor_key: key.to_string(),
+                ready_event: OwnedNamedEvent::create(&name),
+                started_at: Instant::now(),
+            });
+        }
+        sup
+    }
+
+    fn retiring_keys(sup: &WallpaperSupervisor) -> Vec<&str> {
+        sup.retiring
+            .iter()
+            .map(|r| r.monitor_key.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn ready_signal_retires_only_its_own_display() {
+        let mut sup = supervisor_mid_handoff(&["D1", "D2"]);
+        sup.poll_retiring();
+        assert_eq!(retiring_keys(&sup), ["D1", "D2"]);
+        let event = sup.retiring[0].ready_event.as_ref().expect("event").0;
+        // SAFETY: `event` is a live event handle owned by `sup.retiring[0]`.
+        unsafe { windows::Win32::System::Threading::SetEvent(event) }.expect("signal");
+        sup.poll_retiring();
+        assert_eq!(retiring_keys(&sup), ["D2"]);
+    }
+
+    #[test]
+    fn stale_retiring_cleanup_is_scoped_to_the_display() {
+        let mut sup = supervisor_mid_handoff(&["D1", "D2"]);
+        sup.terminate_retiring_children("D2");
+        assert_eq!(retiring_keys(&sup), ["D1"]);
+        sup.terminate_retiring_children("default");
+        assert!(sup.retiring.is_empty());
     }
 }

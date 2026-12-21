@@ -70,17 +70,22 @@ fn vs_main(@builtin(vertex_index) vid: u32, inst: InstIn) -> VsOut {
 
     let c = corners[vid];
     // Transform emitter-local particle position by `u.model` (so object `scale` stretches
-    // the emission volume and velocity field), while rotating the sprite's billboard axes
-    // by the normalized 2D model rotation without stretching individual sprite quads by
-    // non-uniform object scale (matching WE's `g_OrientationRight/Up` billboard behavior).
+    // the emission volume and velocity field). For sprite quads, apply uniform Z-axis scale
+    // (`length(u.model[2].xyz)`) so uniformly scaled particle systems (e.g. `scale = [4, 4, 4]`)
+    // scale cleanly while 2D emission-box stretches (`scale = [sx, sy, 1]`) never warp sprites
+    // into ovals. For trail quads (`inst.pos_rot.w > 0.5`), scale trail length along `u.model`'s
+    // transformed velocity direction (`dir_len`) so streaks match true world-space motion.
     let world_center = (u.model * vec4<f32>(inst.pos_rot.xyz, 1.0)).xyz;
     let m0 = u.model[0].xy;
     let m1 = u.model[1].xy;
     let raw_dir = m0 * inst.axis_size.x + m1 * inst.axis_size.y;
     let dir_len = length(raw_dir);
     let dir = select(inst.axis_size.xy, raw_dir / dir_len, dir_len > 1e-5);
+    let z_len = length(u.model[2].xyz);
+    let quad_scale = select(1.0, z_len, z_len > 1e-5);
+    let len_scale = select(quad_scale, select(quad_scale, dir_len, dir_len > 1e-5), inst.pos_rot.w > 0.5);
     let right = vec2<f32>(dir.y, -dir.x);
-    let offset_2d = right * (c.x * inst.axis_size.z) + dir * (c.y * inst.axis_size.w);
+    let offset_2d = right * (c.x * inst.axis_size.z * quad_scale) + dir * (c.y * inst.axis_size.w * len_scale);
     let world_pos = vec3<f32>(
         world_center.x + offset_2d.x,
         world_center.y + offset_2d.y,
@@ -174,8 +179,11 @@ fn vs_main(@builtin(vertex_index) vid: u32, inst: InstIn) -> VsOut {
     let raw_dir = m0 * inst.axis_size.x + m1 * inst.axis_size.y;
     let dir_len = length(raw_dir);
     let dir = select(inst.axis_size.xy, raw_dir / dir_len, dir_len > 1e-5);
+    let z_len = length(u.model[2].xyz);
+    let quad_scale = select(1.0, z_len, z_len > 1e-5);
+    let len_scale = select(quad_scale, select(quad_scale, dir_len, dir_len > 1e-5), inst.pos_rot.w > 0.5);
     let right = vec2<f32>(dir.y, -dir.x);
-    let offset_2d = right * (c.x * inst.axis_size.z) + dir * (c.y * inst.axis_size.w);
+    let offset_2d = right * (c.x * inst.axis_size.z * quad_scale) + dir * (c.y * inst.axis_size.w * len_scale);
     let world_pos = vec3<f32>(
         world_center.x + offset_2d.x,
         world_center.y + offset_2d.y,
@@ -1986,10 +1994,10 @@ impl ParticleLayer {
             // in local emitter space; scaling by `0.5` aligns fog, light shafts, leaves, fireflies,
             // and raindrops with real WE proportions.
             let half_size = p.size * 0.5;
-            let (dir_x, dir_y, mut width, mut height) = match self.renderer_kind {
+            let (dir_x, dir_y, mut width, mut height, is_trail_flag) = match self.renderer_kind {
                 RendererKind::Sprite => {
                     let (s, c) = p.rot_z.sin_cos();
-                    (s, c, half_size, half_size * self.tex_aspect)
+                    (s, c, half_size, half_size * self.tex_aspect, 0.0f32)
                 }
                 RendererKind::SpriteTrail {
                     length,
@@ -2005,11 +2013,17 @@ impl ParticleLayer {
                     // WE `spritetrail` (`ComputeParticleTrailTangents` + `ComputeParticlePosition`):
                     // shares the same `in_ParticleSize = size * 0.5` basis as `Sprite`, stretching
                     // along the effective velocity (`raw_speed * speed_mult * length * tex_aspect`).
-                    let eff_speed = raw_speed * self.speed_mult.max(0.01);
+                    let eff_speed = raw_speed * self.speed_mult.max(0.0);
                     let up_scale = (eff_speed * length)
                         .min(max_length)
                         .max(min_length.max(1.0));
-                    (dx, dy, half_size, half_size * up_scale * self.tex_aspect)
+                    (
+                        dx,
+                        dy,
+                        half_size,
+                        half_size * up_scale * self.tex_aspect,
+                        1.0f32,
+                    )
                 }
                 RendererKind::RopeTrail {
                     length,
@@ -2022,13 +2036,14 @@ impl ParticleLayer {
                     } else {
                         (0.0, 1.0)
                     };
-                    // WE `ropetrail`/`rope` `length` is trail duration in seconds, so world-space
-                    // trail length is `eff_speed * length` (half-length `0.5 * eff_speed * length`),
-                    // clamped by `[min_length, max_length]` in world units.
-                    let eff_speed = raw_speed * self.speed_mult.max(0.01);
-                    let world_len = (eff_speed * length).clamp(min_length, max_length);
-                    let half_len = (0.5 * world_len).max(half_size);
-                    (dx, dy, half_size, half_len)
+                    // WE `ropetrail`/`rope` ribbons span full `p.size` across the trail normal
+                    // (`±0.5 * size`) and stretch along velocity with half-duration integration
+                    // (`0.5 * eff_speed * length`), scaled in the vertex shader by `u.model`.
+                    let eff_speed = raw_speed * self.speed_mult.max(0.0);
+                    let trail_len = (0.5 * eff_speed * length)
+                        .clamp(min_length, max_length)
+                        .max(p.size);
+                    (dx, dy, p.size, trail_len, 1.0f32)
                 }
             };
 
@@ -2080,7 +2095,7 @@ impl ParticleLayer {
                 inst_alpha *= 0.5;
             }
             scratch_instances.push(ParticleInstance {
-                pos_rot: [px, py, pz, 0.0],
+                pos_rot: [px, py, pz, is_trail_flag],
                 axis_size: [dir_x, dir_y, width, height],
                 color_rgba: [final_rgb[0], final_rgb[1], final_rgb[2], inst_alpha],
                 uv_rect,
@@ -2139,7 +2154,7 @@ impl ParticleLayer {
         while total_dt > 1e-5 {
             let step = total_dt.min(max_step);
             total_dt -= step;
-            self.step_once(step * self.speed_mult.max(0.01), cursor_local);
+            self.step_once(step, cursor_local);
         }
     }
 
@@ -2164,7 +2179,13 @@ impl ParticleLayer {
             return;
         }
         let mut st = self.state.borrow_mut();
-        st.sim_time += dt;
+        // In Wallpaper Engine, `instanceoverride.speed` scales kinematic motion (velocity,
+        // gravity, turbulence, vortex, oscillation), while emission rate and particle aging /
+        // lifetime / alpha-fade run on unscaled simulation time (`rate` and `lifetime` have
+        // their own dedicated override sliders). Keeping `age` unscaled ensures systems with
+        // tiny `speed` (e.g. `0.001` for near-stationary twinkling stars) still emit and fade in.
+        let motion_dt = dt * self.speed_mult.max(0.0);
+        st.sim_time += motion_dt;
         let sim_time = st.sim_time;
 
         // 1. Emit new particles.
@@ -2217,19 +2238,19 @@ impl ParticleLayer {
                     "movement" => {
                         let grav = op.get_vec3("gravity").unwrap_or([0.0; 3]);
                         let drag = op.get_f32("drag").unwrap_or(0.0).max(0.0);
-                        let damp = (1.0 - drag * dt).clamp(0.0, 1.0);
+                        let damp = (1.0 - drag * motion_dt).clamp(0.0, 1.0);
                         #[allow(clippy::needless_range_loop)]
                         for i in 0..3 {
-                            p.vel[i] = (p.vel[i] + grav[i] * dt) * damp;
-                            p.pos[i] += p.vel[i] * dt;
+                            p.vel[i] = (p.vel[i] + grav[i] * motion_dt) * damp;
+                            p.pos[i] += p.vel[i] * motion_dt;
                         }
                     }
                     "angularmovement" => {
                         let force = op.get_vec3("force").unwrap_or([0.0; 3]);
                         let drag = op.get_f32("drag").unwrap_or(0.0).max(0.0);
-                        let damp = (1.0 - drag * dt).clamp(0.0, 1.0);
-                        p.ang_vel_z = (p.ang_vel_z + force[2] * dt) * damp;
-                        p.rot_z += p.ang_vel_z * dt;
+                        let damp = (1.0 - drag * motion_dt).clamp(0.0, 1.0);
+                        p.ang_vel_z = (p.ang_vel_z + force[2] * motion_dt) * damp;
+                        p.rot_z += p.ang_vel_z * motion_dt;
                     }
                     "alphafade" => {
                         let fade_in = op.get_f32("fadeintime").unwrap_or(0.5);
@@ -2289,9 +2310,9 @@ impl ParticleLayer {
                         let freq = fmin + (fmax - fmin) * (p.seed * 5.71).fract();
                         let scale = smin + (smax - smin) * (p.seed * 13.19).fract();
                         let t = sim_time * freq + p.seed * TAU;
-                        p.pos[0] += t.cos() * scale * mask[0] * dt;
-                        p.pos[1] += (t * 0.7).sin() * scale * mask[1] * dt;
-                        p.pos[2] += (t * 0.5).cos() * scale * mask[2] * dt;
+                        p.pos[0] += t.cos() * scale * mask[0] * motion_dt;
+                        p.pos[1] += (t * 0.7).sin() * scale * mask[1] * motion_dt;
+                        p.pos[2] += (t * 0.5).cos() * scale * mask[2] * motion_dt;
                     }
                     "turbulence" => {
                         let speed = op.get_f32("speedmin").unwrap_or(50.0);
@@ -2299,8 +2320,8 @@ impl ParticleLayer {
                         let ts = op.get_f32("timescale").unwrap_or(1.0);
                         let nx = (p.pos[1] * scale + sim_time * ts + p.seed * 13.7).sin();
                         let ny = (p.pos[0] * scale - sim_time * ts + p.seed * 7.3).cos();
-                        p.vel[0] += nx * speed * dt;
-                        p.vel[1] += ny * speed * dt;
+                        p.vel[0] += nx * speed * motion_dt;
+                        p.vel[1] += ny * speed * motion_dt;
                     }
                     "vortex" => {
                         let off = op.get_vec3("offset").unwrap_or([0.0; 3]);
@@ -2308,8 +2329,8 @@ impl ParticleLayer {
                         let dx = p.pos[0] - off[0];
                         let dy = p.pos[1] - off[1];
                         let dist = (dx * dx + dy * dy).sqrt().max(1.0);
-                        p.vel[0] += (-dy / dist) * speed * dt;
-                        p.vel[1] += (dx / dist) * speed * dt;
+                        p.vel[0] += (-dy / dist) * speed * motion_dt;
+                        p.vel[1] += (dx / dist) * speed * motion_dt;
                     }
                     "controlpointattract" => {
                         let cp_id = op.get_f32("controlpoint").unwrap_or(0.0).max(0.0) as u32;
@@ -2329,7 +2350,7 @@ impl ParticleLayer {
                         if dist > 1e-3 && dist < threshold {
                             let inv_d = 1.0 / dist;
                             let falloff = 1.0 - (dist / threshold);
-                            let accel = scale * falloff * dt;
+                            let accel = scale * falloff * motion_dt;
                             p.vel[0] += dx * inv_d * accel;
                             p.vel[1] += dy * inv_d * accel;
                             p.vel[2] += dz * inv_d * accel;
@@ -2781,5 +2802,23 @@ mod tests {
         assert_eq!(effective_particle_max_count(32.0, 0.07, 0.07), 2);
         // User quality `density_scale` alone must not zero out a 1-particle system.
         assert_eq!(effective_particle_max_count(1.0, 1.0, 0.5), 1);
+    }
+
+    #[test]
+    fn parses_ropetrail_renderer_with_expected_defaults() {
+        let entry: ParticleEntry =
+            serde_json::from_str(r#"{"name":"ropetrail","length":0.5}"#).unwrap();
+        match parse_renderer(&[entry]) {
+            RendererKind::RopeTrail {
+                length,
+                min_length,
+                max_length,
+            } => {
+                assert!((length - 0.5).abs() < 1e-5);
+                assert!(min_length >= 0.0);
+                assert!(max_length >= 1.0);
+            }
+            other => panic!("expected RopeTrail, got {other:?}"),
+        }
     }
 }

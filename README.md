@@ -115,6 +115,19 @@ cargo build --release -p frame-ui -p frame-tools
 
 ---
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=aliumutidiz%2Fframe-rust&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=aliumutidiz/frame-rust&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=aliumutidiz/frame-rust&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=aliumutidiz/frame-rust&type=date&legend=top-left" />
+ </picture>
+</a>
+
+---
+
+
 ## Building from Source & CLI
 
 Requires Windows 10/11, the **Rust** stable toolchain (Edition 2024), and MSVC Build Tools:

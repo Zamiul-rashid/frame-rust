@@ -17,6 +17,8 @@ pub enum WallpaperSource {
     SteamWorkshop,
     /// Built-in Wallpaper Engine preset read from the user's own WE installation.
     WeDefaultProject,
+    /// User-created local Wallpaper Engine project (`projects/myprojects`).
+    WeMyProject,
     /// User-added custom local folder containing `project.json` wallpapers.
     CustomFolder,
 }
@@ -28,6 +30,7 @@ impl WallpaperSource {
         match self {
             Self::SteamWorkshop => "Workshop",
             Self::WeDefaultProject => "WE Preset",
+            Self::WeMyProject => "My Project",
             Self::CustomFolder => "Custom",
         }
     }
@@ -146,8 +149,9 @@ impl LibraryScanResult {
     }
 }
 
-/// Scans Steam Workshop (`431960`), the user's Wallpaper Engine default projects (if installed),
-/// and any `extra_dirs` for folders containing `project.json`.
+/// Scans Steam Workshop (`431960`), the user's Wallpaper Engine default and local
+/// projects (`projects/defaultprojects`, `projects/myprojects`), and any `extra_dirs`
+/// for folders containing `project.json`.
 #[must_use]
 pub fn scan_wallpaper_library(
     extra_dirs: &[PathBuf],
@@ -162,6 +166,7 @@ pub fn scan_wallpaper_library(
         .and_then(|common| common.parent())
         .and_then(|steamapps| steamapps.parent())
         .map(WallpaperEnginePaths::from_library_root)
+        .filter(|p| p.install_dir.is_dir() || p.workshop_dir.is_dir())
         .or_else(auto_detect_wallpaper_engine_paths);
 
     if let Some(we_paths) = detected_we {
@@ -173,18 +178,13 @@ pub fn scan_wallpaper_library(
                 &mut result,
             );
         }
-        let default_projects = we_paths
-            .install_dir
-            .join("projects")
-            .join("defaultprojects");
-        if default_projects.is_dir() {
-            scan_root_dir(
-                &default_projects,
-                WallpaperSource::WeDefaultProject,
-                &mut seen_dirs,
-                &mut result,
-            );
-        }
+        scan_we_install_projects(&we_paths.install_dir, &mut seen_dirs, &mut result);
+    }
+
+    // If the user explicitly pointed `--we-assets` at a non-standard WE installation
+    // (e.g. `D:\wallpaper_engine\assets`), also scan its sibling `projects/` subdirectories.
+    if let Some(install_dir) = we_assets_override.and_then(|assets| assets.parent()) {
+        scan_we_install_projects(install_dir, &mut seen_dirs, &mut result);
     }
 
     // Automatically scan frame-rust's built-in Free Catalog (`catalog`) and external downloads (`downloads`) roots.
@@ -225,6 +225,27 @@ pub fn scan_wallpaper_library(
             .then_with(|| a.id.cmp(&b.id))
     });
     result
+}
+
+fn scan_we_install_projects(
+    install_dir: &Path,
+    seen_dirs: &mut HashSet<String>,
+    out: &mut LibraryScanResult,
+) {
+    let projects_dir = install_dir.join("projects");
+    let default_projects = projects_dir.join("defaultprojects");
+    if default_projects.is_dir() {
+        scan_root_dir(
+            &default_projects,
+            WallpaperSource::WeDefaultProject,
+            seen_dirs,
+            out,
+        );
+    }
+    let my_projects = projects_dir.join("myprojects");
+    if my_projects.is_dir() {
+        scan_root_dir(&my_projects, WallpaperSource::WeMyProject, seen_dirs, out);
+    }
 }
 
 fn scan_root_dir(
@@ -335,6 +356,52 @@ mod tests {
         let found_title = res.find_by_id_or_title("cyber").expect("find by substring");
         assert_eq!(found_title.id, "100002");
         assert_eq!(found_title.wallpaper_type, WallpaperType::Video);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scans_we_defaultprojects_and_myprojects_from_install_dir() {
+        let root = std::env::temp_dir().join("frame_rust_we_myprojects_test");
+        let _ = fs::remove_dir_all(&root);
+        let default_wp = root
+            .join("projects")
+            .join("defaultprojects")
+            .join("preset_one");
+        let my_wp = root
+            .join("projects")
+            .join("myprojects")
+            .join("local_custom");
+        fs::create_dir_all(&default_wp).unwrap();
+        fs::create_dir_all(&my_wp).unwrap();
+
+        fs::write(
+            default_wp.join("project.json"),
+            r#"{"title":"Default Preset","type":"scene","file":"scene.json"}"#,
+        )
+        .unwrap();
+        fs::write(
+            my_wp.join("project.json"),
+            r#"{"title":"My Local Scene","type":"scene","file":"scene.json"}"#,
+        )
+        .unwrap();
+
+        let mut res = LibraryScanResult::default();
+        let mut seen = HashSet::new();
+        scan_we_install_projects(&root, &mut seen, &mut res);
+        // Scanning the same install dir twice must deduplicate cleanly.
+        scan_we_install_projects(&root, &mut seen, &mut res);
+
+        assert_eq!(res.entries.len(), 2);
+        let preset = res
+            .find_by_id_or_title("Default Preset")
+            .expect("default project discovered");
+        assert_eq!(preset.source, WallpaperSource::WeDefaultProject);
+        let local = res
+            .find_by_id_or_title("My Local Scene")
+            .expect("myprojects wallpaper discovered");
+        assert_eq!(local.source, WallpaperSource::WeMyProject);
+        assert_eq!(local.source.label(), "My Project");
 
         let _ = fs::remove_dir_all(&root);
     }

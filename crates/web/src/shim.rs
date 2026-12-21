@@ -101,12 +101,14 @@ pub fn build_preload_shim_js_with_options(
   if (window.__frameWeShimInstalled) return;
   window.__frameWeShimInstalled = true;
 
+  // Capture native devicePixelRatio before scaling so physical desktop coordinates convert
+  // accurately to CSS pixels on 125% / 150% / 200% DPI monitors.
+  const __nativeDpr = Number(window.devicePixelRatio) || 1;
   // Apply Quality render_scale to devicePixelRatio so WebGL/Canvas wallpapers scale pixel fill rate
   // cleanly on Low/Medium presets without breaking CSS layout.
   const __frameRenderScale = {clamped_scale:.4};
   if (__frameRenderScale < 0.999) {{
     try {{
-      const __nativeDpr = Number(window.devicePixelRatio) || 1;
       const __scaledDpr = Math.max(0.5, __nativeDpr * __frameRenderScale);
       Object.defineProperty(window, "devicePixelRatio", {{
         configurable: true,
@@ -203,6 +205,9 @@ pub fn build_preload_shim_js_with_options(
     initialGeneralProps: {initial_general_props_json},
     initialDelivered: false,
     hasMouseMoveListener: false,
+    hasMouseButtonListener: false,
+    lastMouseTarget: null,
+    lastButtonTarget: null,
     paused: false,
     muted: false,
     targetFps: 30,
@@ -346,14 +351,22 @@ pub fn build_preload_shim_js_with_options(
     }};
   }}
 
-  // Track whether the wallpaper actually registers a `mousemove` listener so we never
-  // wake heavy SPA frameworks (e.g. Angular Zone.js) or force DOM reflows on mouse moves
-  // when a web wallpaper does not listen for cursor input.
+  // Track mouse/pointer listeners and their registered targets so we never wake heavy SPA
+  // frameworks when a wallpaper ignores input, and so events bubble cleanly from the actual
+  // target element (`<canvas>`, `<div>`, `document.body`) up through `document` and `window`.
   try {{
     const origAdd = EventTarget.prototype.addEventListener;
     EventTarget.prototype.addEventListener = function(type, listener, options) {{
       if (type === "mousemove" || type === "pointermove") {{
         state.hasMouseMoveListener = true;
+        if (this && this !== window && this !== document && this.nodeType === 1) {{
+          state.lastMouseTarget = this;
+        }}
+      }} else if (type === "mousedown" || type === "mouseup" || type === "click" || type === "pointerdown" || type === "pointerup") {{
+        state.hasMouseButtonListener = true;
+        if (this && this !== window && this !== document && this.nodeType === 1) {{
+          state.lastButtonTarget = this;
+        }}
       }}
       return origAdd.call(this, type, listener, options);
     }};
@@ -626,17 +639,89 @@ pub fn build_preload_shim_js_with_options(
       state.lastMediaThumbnail = ev;
       for (const cb of state.mediaThumbnailListeners) {{ try {{ cb(ev); }} catch (_) {{}} }}
     }},
-    dispatchMouseMove: function(clientX, clientY) {{
-      if (!state.hasMouseMoveListener && typeof window.onmousemove !== "function" && !(document.body && typeof document.body.onmousemove === "function")) {{
+    dispatchMouseMove: function(physX, physY, buttons) {{
+      const hasInline = typeof window.onmousemove === "function"
+        || typeof document.onmousemove === "function"
+        || typeof window.onpointermove === "function"
+        || typeof document.onpointermove === "function"
+        || (document.body && (typeof document.body.onmousemove === "function" || typeof document.body.onpointermove === "function"));
+      if (!state.hasMouseMoveListener && !state.hasMouseButtonListener && !hasInline) {{
         return;
       }}
-      const ev = new MouseEvent("mousemove", {{
+      const clientX = physX / __nativeDpr;
+      const clientY = physY / __nativeDpr;
+      const btns = Number(buttons) || 0;
+      const target = (state.lastMouseTarget && state.lastMouseTarget.isConnected)
+        ? state.lastMouseTarget
+        : (document.querySelector("canvas") || document.body || document);
+      if (typeof PointerEvent === "function") {{
+        target.dispatchEvent(new PointerEvent("pointermove", {{
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+          clientX: clientX,
+          clientY: clientY,
+          buttons: btns,
+        }}));
+      }}
+      target.dispatchEvent(new MouseEvent("mousemove", {{
         bubbles: true,
         cancelable: true,
         clientX: clientX,
         clientY: clientY,
-      }});
-      window.dispatchEvent(ev);
+        buttons: btns,
+      }}));
+    }},
+    dispatchMouseButton: function(physX, physY, isDown) {{
+      const hasInline = typeof window.onmousedown === "function"
+        || typeof document.onmousedown === "function"
+        || typeof window.onclick === "function"
+        || typeof document.onclick === "function"
+        || (document.body && (typeof document.body.onmousedown === "function" || typeof document.body.onclick === "function"));
+      if (!state.hasMouseButtonListener && !state.hasMouseMoveListener && !hasInline) {{
+        return;
+      }}
+      const clientX = physX / __nativeDpr;
+      const clientY = physY / __nativeDpr;
+      const target = (state.lastButtonTarget && state.lastButtonTarget.isConnected)
+        ? state.lastButtonTarget
+        : ((state.lastMouseTarget && state.lastMouseTarget.isConnected)
+            ? state.lastMouseTarget
+            : (document.querySelector("canvas") || document.body || document));
+      const btns = isDown ? 1 : 0;
+      if (typeof PointerEvent === "function") {{
+        target.dispatchEvent(new PointerEvent(isDown ? "pointerdown" : "pointerup", {{
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+          button: 0,
+          buttons: btns,
+          clientX: clientX,
+          clientY: clientY,
+        }}));
+      }}
+      target.dispatchEvent(new MouseEvent(isDown ? "mousedown" : "mouseup", {{
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons: btns,
+        clientX: clientX,
+        clientY: clientY,
+      }}));
+      if (!isDown) {{
+        target.dispatchEvent(new MouseEvent("click", {{
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 0,
+          clientX: clientX,
+          clientY: clientY,
+        }}));
+      }}
     }},
   }};
 
@@ -858,6 +943,12 @@ mod tests {
         assert!(shim.contains("PLAYBACK_PLAYING: 1"));
         assert!(shim.contains(r#"Object.defineProperty(window, "wallpaperPropertyListener""#));
         assert!(shim.contains("hasMouseMoveListener"));
+        assert!(shim.contains("hasMouseButtonListener"));
+        assert!(shim.contains("__nativeDpr"));
+        assert!(shim.contains("dispatchMouseButton"));
+        assert!(shim.contains("pointermove"));
+        assert!(shim.contains("pointerdown"));
+        assert!(shim.contains("pointerup"));
         assert!(!shim.contains("elementFromPoint"));
 
         let samples = [0.25f32; 128];

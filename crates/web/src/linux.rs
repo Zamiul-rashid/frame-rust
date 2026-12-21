@@ -144,6 +144,27 @@ impl WebWallpaperView {
     pub fn forward_mouse_move(&self, _local_x: i32, _local_y: i32) -> Result<()> {
         match self.never {}
     }
+
+    /// Forwards a mouse move with button state into the DOM (unreachable: no instance can exist).
+    pub fn forward_mouse_move_with_buttons(
+        &self,
+        _local_x: i32,
+        _local_y: i32,
+        _buttons: u8,
+    ) -> Result<()> {
+        match self.never {}
+    }
+
+    /// Forwards a primary mouse button press or release into the DOM (unreachable: no instance
+    /// can exist).
+    pub fn forward_mouse_button(&self, _local_x: i32, _local_y: i32, _is_down: bool) -> Result<()> {
+        match self.never {}
+    }
+
+    /// Updates the monitor DPI scale factor (unreachable: no instance can exist).
+    pub fn set_dpi_scale(&mut self, _dpi_scale: f32) {
+        match self.never {}
+    }
 }
 
 /// Maps a CSS `object-fit` value to the libmpv scaling mode; unknown values behave like `cover`.
@@ -264,6 +285,7 @@ mod tests {
             muted: true,
             render_scale_percent: 100,
             high_perf_gpu: false,
+            dpi_scale: 1.0,
         };
         let Err(err) = WebWallpaperView::build_for_window(&NoWindow, cfg);
         assert!(matches!(err, WebError::Unsupported(_)));
