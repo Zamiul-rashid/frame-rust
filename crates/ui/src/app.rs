@@ -2113,6 +2113,7 @@ impl UiApp {
                 high_perf_gpu,
                 close_to_tray,
                 start_with_windows,
+                allow_web_redirects,
                 check_for_updates,
                 playlist_interval_minutes,
                 playlist_favorites_only,
@@ -2193,6 +2194,9 @@ impl UiApp {
                     self.settings.global_hotkeys_enabled = hk;
                 }
                 self.settings.high_perf_gpu = high_perf_gpu;
+                if let Some(v) = allow_web_redirects {
+                    self.settings.allow_web_redirects = v;
+                }
                 if let Some(ct) = close_to_tray {
                     self.settings.close_to_tray = ct;
                 }

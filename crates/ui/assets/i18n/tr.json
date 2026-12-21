@@ -615,5 +615,7 @@
   "linux.yt.downloadFromGithubTitle": "Resmî yt-dlp GitHub Sürümler sayfasını aç",
   "linux.toast.autostartEnabled": "Oturum açılışında başlatma açıldı",
   "linux.toast.autostartDisabled": "Oturum açılışında başlatma kapatıldı",
+  "settings.allowWebRedirects": "Web duvar kağıtlarının web sitelerini açmasına izin ver",
+  "settings.allowWebRedirectsDesc": "Kapalı olması daha güvenlidir. Bir https web sitesinden yüklenen duvar kağıtları için açın.",
   "linux.header.importTitle": "Yerel video, görsel, web, sahne veya Live2D (.model3.json) duvar kağıdı ekle"
 }

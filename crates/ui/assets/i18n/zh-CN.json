@@ -560,5 +560,7 @@
   "linux.yt.downloadFromGithubTitle": "打开 yt-dlp 官方 GitHub 发布页面",
   "linux.toast.autostartEnabled": "已开启登录时启动",
   "linux.toast.autostartDisabled": "已关闭登录时启动",
+  "settings.allowWebRedirects": "允许网页壁纸打开网站",
+  "settings.allowWebRedirectsDesc": "关闭更安全。仅当壁纸需要从 https 网站加载时才开启。",
   "linux.header.importTitle": "添加本地视频、图片、网页、场景或 Live2D (.model3.json) 壁纸"
 }
