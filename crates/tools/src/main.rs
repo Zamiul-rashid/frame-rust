@@ -118,7 +118,7 @@ fn main() -> ExitCode {
         "show-config" => phase5::cmd_show_config(&args[1..]),
         #[cfg(windows)]
         "run-app" => phase5::cmd_run_app(&args[1..]),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         "run-wallpaper" => phase5::cmd_run_wallpaper(&args[1..]),
         #[cfg(all(not(windows), not(target_os = "linux")))]
         "probe-desktop" | "test-gdi-embed" | "bench-wgpu-24h2" | "run-color" | "run-video"

@@ -25,6 +25,10 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::{parse_str_flag, parse_u64_flag, resolve_video_input};
 
+/// Error text of `run-app` and of Application wallpapers started through `run-wallpaper`.
+pub(crate) const APP_UNSUPPORTED: &str = "Application wallpapers are not supported on Linux: \
+     Wayland does not let one program embed another program's window.";
+
 /// Formats a desktop host error, naming the available connectors when `--monitor` is unknown.
 pub(crate) fn host_error(err: &DesktopHostError, target: Option<&str>) -> String {
     if matches!(err, DesktopHostError::NoMonitorsFound)
