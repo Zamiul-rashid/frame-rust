@@ -437,6 +437,14 @@ fn wait_until_presented(
     eprintln!("Web wallpaper not presented yet; signalling ready anyway.");
 }
 
+/// Longest one wait lasts while every monitor is paused; a pause signal ends it early.
+#[cfg(windows)]
+const PAUSED_WAIT_MS: u32 = 500;
+/// On Linux the wait cannot see pause signals, so it is short: the rate at which the host's own
+/// paused wait already wakes.
+#[cfg(target_os = "linux")]
+const PAUSED_WAIT_MS: u32 = 50;
+
 /// Waits for host events or `timeout_ms`.
 #[cfg(windows)]
 fn wait_for_events(host: &DesktopHost, timeout_ms: u32) {
@@ -616,7 +624,7 @@ fn run_web_event_loop(
                     }
                     frame_desktop_host::trim_process_tree_working_sets();
                 }
-                wait_for_events(host, 500);
+                wait_for_events(host, PAUSED_WAIT_MS);
                 next_tick = Instant::now();
                 continue;
             }
