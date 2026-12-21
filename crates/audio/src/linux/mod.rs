@@ -6,6 +6,7 @@
 //! `OtherAudioMonitor` and `SmtcMediaMonitor` so `frame-tools` compiles unchanged.
 
 mod capture;
+mod mpris;
 mod pulse;
 mod sessions;
 
@@ -13,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::media::MediaMetadataSnapshot;
 pub use capture::WasapiLoopbackCapture;
+pub use mpris::SmtcMediaMonitor;
 pub use sessions::OtherAudioMonitor;
 
 /// Stop flag shared with a worker thread, with a condition variable to cut its waits short.
@@ -50,69 +51,5 @@ impl Signal {
         if !self.stopped() {
             let _ = self.cvar.wait_timeout(guard, duration);
         }
-    }
-}
-
-/// Linux placeholder for the media session monitor; never reports a media session.
-pub struct SmtcMediaMonitor;
-
-impl SmtcMediaMonitor {
-    /// Returns a placeholder monitor (MPRIS media info is a later slice).
-    #[must_use]
-    pub fn start() -> Self {
-        tracing::debug!("media session monitoring is not supported on Linux yet");
-        Self
-    }
-
-    /// Always returns `None`; `last_rev` is left untouched.
-    #[must_use]
-    pub fn snapshot_if_changed(&self, _last_rev: &mut u64) -> Option<MediaMetadataSnapshot> {
-        None
-    }
-
-    /// Always returns `None`; `last_rev` is left untouched.
-    #[must_use]
-    pub fn timeline_if_changed(&self, _last_rev: &mut u64) -> Option<(f64, f64)> {
-        None
-    }
-
-    /// Returns the default stopped snapshot with empty metadata.
-    #[must_use]
-    pub fn latest(&self) -> MediaMetadataSnapshot {
-        MediaMetadataSnapshot::default()
-    }
-
-    /// Does nothing (there is no background thread to stop).
-    pub fn stop(&mut self) {}
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::MediaMetadataSnapshot;
-
-    #[test]
-    fn loopback_capture_is_always_silent() {
-        let mut cap = WasapiLoopbackCapture::start();
-        cap.set_paused(false);
-        let snap = cap.snapshot();
-        assert!(snap.is_silent());
-        assert_eq!(snap.peak, 0.0);
-        cap.stop();
-    }
-
-    #[test]
-    fn other_audio_monitor_never_reports_playback() {
-        assert!(!OtherAudioMonitor::start().is_other_app_playing());
-    }
-
-    #[test]
-    fn media_monitor_never_reports_changes() {
-        let m = SmtcMediaMonitor::start();
-        let mut rev = 0_u64;
-        assert!(m.snapshot_if_changed(&mut rev).is_none());
-        assert!(m.timeline_if_changed(&mut rev).is_none());
-        assert_eq!(m.latest(), MediaMetadataSnapshot::default());
-        assert_eq!(rev, 0);
     }
 }
