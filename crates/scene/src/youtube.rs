@@ -353,6 +353,17 @@ fn find_external_tool(
         }
     }
 
+    // `pipx` / `pip --user` install here; autostarted sessions may not have it on `PATH`.
+    #[cfg(target_os = "linux")]
+    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+        for name in names {
+            let candidate = home.join(".local/bin").join(name);
+            if is_safe_absolute_local_path(&candidate) && candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
     // Fallback for freshly WinGet-installed tools before the parent process inherits the new PATH.
     if let Some(local_appdata) = env::var_os("LOCALAPPDATA") {
         let winget_root = PathBuf::from(local_appdata)
