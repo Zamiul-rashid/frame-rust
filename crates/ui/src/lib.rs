@@ -6,7 +6,8 @@
 #[cfg(windows)]
 pub mod app;
 pub mod archive;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(target_os = "linux", path = "linux/autostart.rs")]
 pub mod autostart;
 pub mod catalog;
 #[cfg(windows)]
