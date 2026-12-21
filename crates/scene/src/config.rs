@@ -152,6 +152,10 @@ pub struct AppSettings {
     pub app_rules: Vec<AppRule>,
     /// Prefer high-performance discrete GPU instead of `LowPower` iGPU (default `false`).
     pub high_perf_gpu: bool,
+    /// Let web wallpapers redirect themselves to an `https://` website (default `false`). Only the
+    /// Linux web host reads this; it is omitted from the settings file while `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_web_redirects: bool,
     /// Minimize UI window to system tray instead of exiting when clicking Close (`X`, default `true`).
     pub close_to_tray: bool,
     /// Launch `frame-ui --minimized` automatically when signing into Windows (default `false`).
@@ -227,6 +231,7 @@ impl Default for AppSettings {
             global_hotkeys_enabled: true,
             app_rules: Vec::new(),
             high_perf_gpu: false,
+            allow_web_redirects: false,
             close_to_tray: true,
             start_with_windows: false,
             check_for_updates: true,
@@ -668,6 +673,19 @@ pub fn normalize_wallpaper_key(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_redirect_setting_is_off_by_default_and_round_trips() {
+        let mut cfg = AppSettings::default();
+        let off = serde_json::to_string(&cfg).expect("serialize");
+        assert!(!off.contains("allow_web_redirects"));
+        let loaded: AppSettings = serde_json::from_str(&off).expect("missing value");
+        assert!(!loaded.allow_web_redirects);
+        cfg.allow_web_redirects = true;
+        let on = serde_json::to_string(&cfg).expect("serialize");
+        let loaded: AppSettings = serde_json::from_str(&on).expect("deserialize");
+        assert_eq!(loaded, cfg);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
