@@ -20,6 +20,9 @@ pub(super) const URL_PATH: &str = "/__frame_storage";
 /// Most characters of keys and values one wallpaper may keep, as browsers allow about 5 MiB.
 const QUOTA: usize = 5 * 1024 * 1024;
 
+/// Most keys one wallpaper may keep.
+const MAX_KEYS: usize = 10_000;
+
 /// Runs before the page: a `Storage` look-alike over the host's file. If the file cannot be
 /// fetched, the page keeps WebKit's own `localStorage`.
 pub(super) const PRELOAD_JS: &str = r#"
@@ -52,7 +55,7 @@ pub(super) const PRELOAD_JS: &str = r#"
       k = String(k);
       v = String(v);
       var next = used + k.length + v.length - (data.has(k) ? k.length + data.get(k).length : 0);
-      if (next > 5242880) throw new DOMException("localStorage is full", "QuotaExceededError");
+      if (next > 5242880 || (!data.has(k) && data.size >= 10000)) throw new DOMException("localStorage is full", "QuotaExceededError");
       used = next;
       data.set(k, v);
       push([k, v]);
@@ -140,9 +143,12 @@ impl Store {
                 (None, _) => items.clear(),
             }
         }
-        let size: usize = items.iter().map(|(k, v)| k.len() + v.len()).sum();
-        // Bytes here and UTF-16 units in the page: a generous bound against a runaway page.
-        if size > 4 * QUOTA {
+        // Counted in UTF-16 units, as the page does.
+        let size: usize = items
+            .iter()
+            .map(|(k, v)| k.encode_utf16().count() + v.encode_utf16().count())
+            .sum();
+        if size > QUOTA || items.len() > MAX_KEYS {
             return Err(io::Error::other("localStorage quota exceeded"));
         }
         // Readers take no lock: they see the old file or the new one.
@@ -191,6 +197,14 @@ mod tests {
         assert_eq!(store.read().expect("read").len(), 199);
         assert_eq!(store.read().expect("read")["b0"], "new");
         store.apply(&[json!([])]).expect("clear");
+        assert_eq!(store.json(), "{}");
+
+        let many: Vec<_> = (0..=MAX_KEYS).map(|i| json!([i.to_string(), ""])).collect();
+        assert!(store.apply(&many).is_err(), "too many keys");
+        assert!(
+            store.apply(&[json!(["k", "x".repeat(QUOTA)])]).is_err(),
+            "too large"
+        );
         assert_eq!(store.json(), "{}");
 
         fs::write(dir.join("storage.json"), "not json").expect("damage");

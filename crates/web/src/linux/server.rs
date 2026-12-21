@@ -373,7 +373,7 @@ fn preferred_port(id: &str) -> u16 {
 }
 
 /// Returns 192 random bits as hex.
-fn random_token() -> io::Result<String> {
+pub(super) fn random_token() -> io::Result<String> {
     let mut bytes = [0u8; 24];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes.iter().fold(String::new(), |mut out, b| {

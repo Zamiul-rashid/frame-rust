@@ -254,6 +254,40 @@ fn storage_behaves(view: &mut WebWallpaperView) {
     println!("localStorage: the host's store behaves like Storage");
 }
 
+/// A cross-origin frame reaches WebKit's message handler directly; nothing it says may count.
+fn hostile_frame_is_refused(view: &mut WebWallpaperView, remote: &str) {
+    view.webview
+        .webview()
+        .website_data_manager()
+        .expect("data manager")
+        .set_tls_errors_policy(TLSErrorsPolicy::Ignore);
+    let dpr = view.page.dpr_milli.load(Ordering::Acquire);
+    query(
+        view,
+        &format!(
+            "window.answer = 'none'; addEventListener('message', e => window.answer = e.data); \
+             const f = document.createElement('iframe'); f.src = '{remote}?hostile'; \
+             document.body.appendChild(f); localStorage.setItem('own', 'write'); 0"
+        ),
+    );
+    run(view, 2000);
+    assert_eq!(
+        query(view, "window.answer"),
+        "\"posted\"",
+        "the frame did not run"
+    );
+    let store = view._assets.store().expect("store").json();
+    assert!(store.contains("\"own\":\"write\""), "{store}");
+    assert!(!store.contains("hostile"), "a frame wrote storage: {store}");
+    assert!(!view.wants_media(), "a frame used the wallpaper IPC");
+    assert_eq!(
+        view.page.dpr_milli.load(Ordering::Acquire),
+        dpr,
+        "a frame set the dpr"
+    );
+    println!("hostile frame: refused, the page's own write kept");
+}
+
 #[test]
 #[ignore = "needs linux/scripts/web-live-test.sh (headless compositor and HTTPS page)"]
 fn web_view_against_a_live_compositor() {
@@ -337,6 +371,8 @@ fn web_view_against_a_live_compositor() {
     assert_eq!(query(&mut b, "window.r"), "\"refused\"");
     drop(b);
 
+    hostile_frame_is_refused(&mut a, &remote);
+
     // Redirects off: the page stays.
     query(&mut a, &format!("location.href = '{remote}'; 0"));
     run(&mut a, 1500);
@@ -387,7 +423,13 @@ fn web_view_against_a_live_compositor() {
     );
     assert_eq!(query(&mut c, "window.assetResult"), "\"refused\"");
     assert!(!c.wants_media(), "the remote page used the wallpaper IPC");
-    println!("redirects on: {url}: no bridge data, no IPC, assets refused");
+    assert_eq!(query(&mut c, "window.storageResult"), "\"refused\"");
+    let store = c._assets.store().expect("store").json();
+    assert!(
+        !store.contains("remote"),
+        "a website wrote storage: {store}"
+    );
+    println!("redirects on: {url}: no bridge data, no IPC, assets and storage refused");
 
     // A remote page has no shim: pausing hides its view and shows a still.
     let frames = |c: &mut WebWallpaperView| {

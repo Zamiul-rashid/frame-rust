@@ -23,6 +23,13 @@ trap cleanup EXIT
 mkdir "$WORK/site"
 cat >"$WORK/site/remote.html" <<'HTML'
 <!doctype html><title>remote</title><body style="background:#a40">remote page<script>
+if (location.search === "?hostile") {
+  const say = m => window.webkit.messageHandlers.ipc.postMessage(JSON.stringify(m));
+  say({ type: "frameStorage", ops: [["hostile", "1"]] });
+  say({ type: "listenerRegistered", kind: "media" });
+  say({ type: "frameHost", dpr: 7 });
+  parent.postMessage("posted", "*");
+}
 window.leaked = false;
 window.frameCount = 0;
 const canvas = document.createElement("canvas");
@@ -42,6 +49,13 @@ window.__frameBridge = {
   setMuted() {}, setPaused() {}
 };
 window.ipc && window.ipc.postMessage(JSON.stringify({ type: "listenerRegistered", kind: "media" }));
+window.webkit.messageHandlers.ipc.postMessage(
+  JSON.stringify({ type: "frameStorage", ops: [["remote", "1"]] }));
+window.storageResult = "pending";
+fetch(new URL("/__frame_storage", new URLSearchParams(location.search).get("asset")),
+    { credentials: "include" })
+  .then(r => window.storageResult = r.ok ? "LEAK" : "refused",
+    () => window.storageResult = "refused");
 window.assetResult = "pending";
 fetch(new URLSearchParams(location.search).get("asset"), { credentials: "include" })
   .then(r => window.assetResult = r.ok ? "LEAK" : "refused", () => window.assetResult = "refused");

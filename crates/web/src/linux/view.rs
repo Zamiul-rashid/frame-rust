@@ -19,7 +19,7 @@ use webkit2gtk::{
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use super::context::seed_view;
-use super::server::AssetServer;
+use super::server::{AssetServer, random_token};
 use super::store::{self, Store};
 use super::{init_gtk, layer, pump_events_for, require_isolated_audio};
 use crate::error::{Result, WebError};
@@ -40,8 +40,16 @@ const MAX_CRASH_RELOADS: u32 = 3;
 const HOST_PRELOAD_JS: &str = r#"
 (function() {
   if (window.__frameNativeRaf) return;
-  window.__frameNativeRaf = window.requestAnimationFrame.bind(window);
-  window.ipc && window.ipc.postMessage(JSON.stringify({ type: "frameHost", dpr: window.devicePixelRatio }));
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  window.__frameNativeRaf = nativeRaf;
+  window.ipc.postMessage(JSON.stringify({ type: "frameHost", dpr: window.devicePixelRatio }));
+  window.__frameReportPresented = function() {
+    nativeRaf(function() {
+      nativeRaf(function() {
+        window.ipc.postMessage(JSON.stringify({ type: "frameHost", presented: true }));
+      });
+    });
+  };
   document.addEventListener("play", function(e) {
     if (window.__frameHostPaused && e.target && e.target.pause) {
       e.target.dataset.__frameWasPlaying = "1";
@@ -52,13 +60,11 @@ const HOST_PRELOAD_JS: &str = r#"
 "#;
 
 /// Asks the page to report once it has drawn a frame.
-const PRESENTED_PROBE_JS: &str = r#"
-window.__frameNativeRaf && window.__frameNativeRaf(function() {
-  window.__frameNativeRaf(function() {
-    window.ipc.postMessage(JSON.stringify({ type: "frameHost", presented: true }));
-  });
-});
-"#;
+const PRESENTED_PROBE_JS: &str =
+    "window.__frameReportPresented && window.__frameReportPresented();";
+
+/// Largest IPC message accepted: a whole `localStorage`, JSON-escaped.
+const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Largest distance, in logical pixels, between a monitor origin and its GDK counterpart.
 const MONITOR_MATCH_TOLERANCE: i32 = 8;
@@ -247,6 +253,28 @@ fn shim_coordinate(physical: i32, physical_extent: u32, css_extent: i32, page_dp
     (fraction * f64::from(css_extent) * page_dpr).round() as i32
 }
 
+/// Assembles the preload script of a view. Every frame of a page can post to WebKit's message
+/// handler, so what our scripts send starts with `secret`, which only this closure holds: they get
+/// a private `__frameIpc` in place of `window.ipc`. `shim_js` must not contain `window.ipc` in
+/// its data (see [`hide_ipc_name`]).
+fn guarded_preload(secret: &str, shim_js: &str) -> String {
+    let scripts = format!("{}{HOST_PRELOAD_JS}{shim_js}", store::PRELOAD_JS)
+        .replace("window.ipc", "__frameIpc");
+    format!(
+        r#"const __frameIpc = (function() {{
+  const handler = window.webkit.messageHandlers.ipc;
+  const post = handler.postMessage.bind(handler);
+  return {{ postMessage: function(body) {{ post("{secret}" + body); }} }};
+}})();
+{scripts}"#
+    )
+}
+
+/// Spells `window.ipc` inside JSON data so that [`guarded_preload`] leaves it alone.
+fn hide_ipc_name(json: &str) -> String {
+    json.replace("window.ipc", "window\\u002eipc")
+}
+
 /// Parses one `window.ipc.postMessage` body from the shim.
 fn parse_ipc_message(body: &str) -> Vec<WebIpcMessage> {
     let Ok(val) = serde_json::from_str::<Value>(body) else {
@@ -281,6 +309,14 @@ fn parse_ipc_message(body: &str) -> Vec<WebIpcMessage> {
         }],
         _ => Vec::new(),
     }
+}
+
+/// Returns the message our own script sent, if `raw` carries the view's `secret`.
+fn authentic_body<'a>(raw: &'a str, secret: &str) -> Option<&'a str> {
+    if raw.len() > MAX_MESSAGE_BYTES {
+        return None;
+    }
+    raw.strip_prefix(secret)
 }
 
 /// Consumes a `frameStorage` message; returns `false` for anything else.
@@ -402,7 +438,7 @@ impl WebWallpaperView {
         }))
         .map_err(|e| WebError::Serialization(e.to_string()))?;
         let shim_js = build_preload_shim_js_with_options(
-            &user_json,
+            &hide_ipc_name(&user_json),
             &general_json,
             f32::from(config.render_scale_percent.clamp(50, 100)) / 100.0,
             !config.high_perf_gpu,
@@ -429,9 +465,11 @@ impl WebWallpaperView {
         }
 
         let origin = assets.origin();
+        let secret = random_token()
+            .map_err(|e| WebError::WebView(format!("cannot read random bytes: {e}")))?;
         let preload_js = only_on_origin(
             origin.trim_end_matches('/'),
-            &format!("{}{HOST_PRELOAD_JS}{shim_js}", store::PRELOAD_JS),
+            &guarded_preload(&secret, &shim_js),
         );
         let page: Arc<PageState> = Arc::default();
         let page_sink = Arc::clone(&page);
@@ -455,11 +493,14 @@ impl WebWallpaperView {
                 if !req.uri().to_string().starts_with(&ipc_origin) {
                     return;
                 }
-                if page_sink.record(req.body()) || save_storage(store.as_ref(), req.body()) {
+                let Some(body) = authentic_body(req.body(), &secret) else {
+                    return;
+                };
+                if page_sink.record(body) || save_storage(store.as_ref(), body) {
                     return;
                 }
                 if let Ok(mut guard) = ipc_sink.lock() {
-                    guard.extend(parse_ipc_message(req.body()));
+                    guard.extend(parse_ipc_message(body));
                 }
             })
             .build_gtk(&window)
@@ -894,6 +935,24 @@ fn harden(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_messages_with_the_secret_count() {
+        assert_eq!(authentic_body("abc{}", "abc"), Some("{}"));
+        assert_eq!(authentic_body("{}", "abc"), None);
+        let shim = build_preload_shim_js_with_options(
+            &hide_ipc_name(r#"{"p":{"value":"window.ipc"}}"#),
+            "{}",
+            1.0,
+            true,
+        );
+        let preload = guarded_preload("abc", &shim);
+        // Only the captured handler posts, and the property text is left as it was.
+        assert_eq!(preload.matches("window.ipc").count(), 0);
+        assert!(preload.contains(r"window\u002eipc"));
+        assert_eq!(preload.matches("\"abc\"").count(), 1);
+        assert!(!HOST_PRELOAD_JS.contains("abc"));
+    }
 
     #[test]
     fn logical_extent_divides_by_the_scale() {
