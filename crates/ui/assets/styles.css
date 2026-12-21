@@ -2325,3 +2325,9 @@ html[data-platform="linux"] select:hover {
   background-position: right 10px center;
 }
 
+/* The header row clips its overflow, which also cuts off the Import menu that opens below it. */
+html[data-platform="linux"] .header-tab-row {
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
