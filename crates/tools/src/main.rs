@@ -108,7 +108,7 @@ fn main() -> ExitCode {
         "run-web" => phase3::cmd_run_web(&args[1..]),
         #[cfg(windows)]
         "test-web-shim" => phase3::cmd_test_web_shim(&args[1..]),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         "probe-audio" => cmd_probe_audio(&args[1..]),
         "list-library" => phase5::cmd_list_library(&args[1..]),
         "show-config" => phase5::cmd_show_config(&args[1..]),
@@ -1415,7 +1415,7 @@ fn cmd_bench_video(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn cmd_probe_audio(args: &[String]) -> Result<(), String> {
     let seconds = parse_u64_flag(args, "--seconds", 2).clamp(1, 30);
     let mut cap = frame_audio::WasapiLoopbackCapture::start();
@@ -1423,6 +1423,8 @@ fn cmd_probe_audio(args: &[String]) -> Result<(), String> {
     let mut max_peak = 0.0f32;
     let mut ticks = 0u32;
     println!("Probing Windows WASAPI loopback audio for {seconds}s...");
+    #[cfg(target_os = "linux")]
+    println!("Probing PulseAudio/PipeWire loopback audio for {seconds}s...");
     while start.elapsed() < Duration::from_secs(seconds) {
         thread::sleep(Duration::from_millis(200));
         let snap = cap.snapshot();
@@ -1441,6 +1443,9 @@ fn cmd_probe_audio(args: &[String]) -> Result<(), String> {
         );
     }
     cap.stop();
+    #[cfg(target_os = "linux")]
+    println!("Loopback probe complete: ticks={ticks}, max_peak={max_peak:.4}");
+    #[cfg(windows)]
     println!("WASAPI probe complete: ticks={ticks}, max_peak={max_peak:.4}");
     Ok(())
 }
