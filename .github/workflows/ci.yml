@@ -59,4 +59,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run workspace unit tests
-        run: cargo test --workspace
+        # frame-render's GPU tests segfault intermittently when several run in parallel on the
+        # runner's lavapipe (older Mesa); they pass every time when run one at a time.
+        run: |
+          cargo test --workspace --exclude frame-render
+          cargo test -p frame-render -- --test-threads=1
