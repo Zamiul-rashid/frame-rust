@@ -1,36 +1,54 @@
-//! Linux placeholders for loopback capture, other-app audio detection and media session
-//! monitoring until the PipeWire / MPRIS slice lands.
+//! Linux audio backends: PulseAudio protocol (PipeWire or PulseAudio) loopback capture and
+//! other-application audio detection through a `dlopen`ed `libpulse.so.0`, and MPRIS
+//! (`org.mpris.MediaPlayer2.*`) media metadata over the D-Bus session bus.
 //!
-//! These types keep the same names and method signatures as the Windows `WasapiLoopbackCapture`,
-//! `OtherAudioMonitor` and `SmtcMediaMonitor` so `frame-tools` compiles unchanged. They never
-//! start a thread: the spectrum is always silent, no other app is ever reported as playing and
-//! no media session is ever reported.
+//! The types keep the names and method signatures of the Windows `WasapiLoopbackCapture`,
+//! `OtherAudioMonitor` and `SmtcMediaMonitor` so `frame-tools` compiles unchanged.
 
-use crate::fft::AudioSpectrumSnapshot;
+mod capture;
+mod pulse;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
 use crate::media::MediaMetadataSnapshot;
+pub use capture::WasapiLoopbackCapture;
 
-/// Linux placeholder for the WASAPI loopback capture; always reports a silent spectrum.
-pub struct WasapiLoopbackCapture;
+/// Stop flag shared with a worker thread, with a condition variable to cut its waits short.
+#[derive(Default)]
+struct Signal {
+    stop: AtomicBool,
+    lock: Mutex<()>,
+    cvar: Condvar,
+}
 
-impl WasapiLoopbackCapture {
-    /// Returns a placeholder capture that never produces audio (PipeWire capture is a later slice).
-    #[must_use]
-    pub fn start() -> Self {
-        tracing::debug!("audio loopback capture is not supported on Linux yet; reporting silence");
-        Self
+impl Signal {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
     }
 
-    /// Accepts a pause request and ignores it (there is no capture stream to pause).
-    pub fn set_paused(&self, _paused: bool) {}
-
-    /// Returns an all-zero silent spectrum snapshot.
-    #[must_use]
-    pub fn snapshot(&self) -> AudioSpectrumSnapshot {
-        AudioSpectrumSnapshot::default()
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
     }
 
-    /// Does nothing (there is no background thread to stop).
-    pub fn stop(&mut self) {}
+    fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        self.notify();
+    }
+
+    fn notify(&self) {
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.cvar.notify_all();
+    }
+
+    /// Sleeps up to `duration`, returning early on [`Self::notify`].
+    fn wait(&self, duration: Duration) {
+        let guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.stopped() {
+            let _ = self.cvar.wait_timeout(guard, duration);
+        }
+    }
 }
 
 /// Linux placeholder for the other-application audio detector; never reports playback.
