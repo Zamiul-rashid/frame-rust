@@ -221,6 +221,7 @@
         t(el.dataset.i18nAriaLabel, saved.ariaLabel != null ? saved.ariaLabel : (el.getAttribute("aria-label") || ""))
       );
     }
+    renderSetupNotice();
     if (typeof window.__frameYouTubeLanguageChanged === "function") {
       window.__frameYouTubeLanguageChanged();
     }
@@ -579,8 +580,40 @@
     state.toastTimer = setTimeout(() => { el.hidden = true; }, linuxError ? 15000 : 3600);
   }
 
+  // GNOME Shell extension setup (Linux only; Rust never sends it elsewhere).
+  const SETUP_TEXT = {
+    notInstalled: ["setup.notInstalled", "Wallpapers need the frame-rust GNOME extension. Install the frame-rust package (or the extension files), then log out and back in."],
+    needsRelogin: ["setup.needsRelogin", "Log out and back in to finish setup."],
+    disabled: ["setup.disabled", "The frame-rust GNOME extension is turned off."],
+    allDisabled: ["setup.allDisabled", "All GNOME extensions are switched off. Turn them on in the Extensions app to show wallpapers."],
+    unsupported: ["setup.unsupported", "The frame-rust GNOME extension does not support this GNOME version."],
+    error: ["setup.error", "GNOME could not load the frame-rust extension. Check the Extensions app for details."],
+  };
+  let setupNotice = null;
 
+  function renderSetupNotice() {
+    const text = setupNotice && SETUP_TEXT[setupNotice.state];
+    for (const el of document.querySelectorAll("[data-setup-notice]")) {
+      el.hidden = !text;
+      if (!text) continue;
+      let message = t(text[0], text[1]);
+      if (setupNotice.enableFailed) {
+        message += " " + t("setup.enableFailed", "Enabling it did not work.");
+      }
+      el.querySelector("span").textContent = message;
+      el.querySelector("[data-setup-enable]").hidden = setupNotice.state !== "disabled";
+    }
+  }
+
+  window.__frameReceiveSetup = function (notice) {
+    setupNotice = notice;
+    renderSetupNotice();
+  };
+
+  document.addEventListener("click", (ev) => {
     if (ev.target.closest("#btn-quit-app")) post({ cmd: "quitApp" });
+    if (ev.target.closest("[data-setup-enable]")) post({ cmd: "enableGnomeExtension" });
+  });
 
   window.__frameReceiveState = function (snapshot) {
     applyPlatform(snapshot.settings && snapshot.settings.platform);

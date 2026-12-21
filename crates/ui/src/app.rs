@@ -356,6 +356,15 @@ impl UiSession {
         let _ = self.webview.evaluate_script(&script);
     }
 
+    #[cfg(target_os = "linux")]
+    fn push_setup(&self, notice: crate::linux::setup::SetupNotice) {
+        let Ok(json) = serde_json::to_string(&notice) else {
+            return;
+        };
+        let script = format!("window.__frameReceiveSetup && window.__frameReceiveSetup({json});");
+        let _ = self.webview.evaluate_script(&script);
+    }
+
     fn push_status_only(&self, status: &crate::supervisor::SupervisorStatus) {
         let Ok(json) = serde_json::to_string(status) else {
             return;
@@ -525,6 +534,10 @@ pub struct UiApp {
     watcher: WorkshopFolderWatcher,
     accent: WindowsAccentPalette,
     single_instance: Option<SingleInstanceGuard>,
+    #[cfg(target_os = "linux")]
+    setup: Option<crate::linux::setup::SetupWatcher>,
+    #[cfg(target_os = "linux")]
+    assignments: crate::linux::setup::AssignmentHistory,
     pending_auto_resume: Option<(u8, Instant)>,
     auto_resume_retries_used: u8,
     running: bool,
@@ -705,6 +718,10 @@ impl UiApp {
             watcher,
             accent,
             single_instance: None,
+            #[cfg(target_os = "linux")]
+            setup: crate::linux::setup::SetupWatcher::start(),
+            #[cfg(target_os = "linux")]
+            assignments: Default::default(),
             pending_auto_resume: None,
             auto_resume_retries_used: 0,
             running: true,
@@ -721,6 +738,11 @@ impl UiApp {
 
         app.rescan_library();
         trim_process_working_set();
+        #[cfg(target_os = "linux")]
+        {
+            app.assignments =
+                crate::linux::setup::AssignmentHistory::new(app.settings.monitors.clone());
+        }
 
         if app.config.auto_resume {
             let had_assignments = !app.settings.monitors.is_empty();
@@ -1186,6 +1208,9 @@ impl UiApp {
                 self.advance_playlist();
             }
 
+            #[cfg(target_os = "linux")]
+            self.follow_setup();
+
             // 7. Poll background wallpaper worker liveness + periodic RAM telemetry while visible.
             if self.supervisor.poll() {
                 self.sync_tray_tooltip();
@@ -1315,6 +1340,42 @@ impl UiApp {
             }
         }
         Ok(())
+    }
+
+    /// Applies the wallpaper that was waiting for the extension and updates the notice.
+    #[cfg(target_os = "linux")]
+    fn follow_setup(&mut self) {
+        if crate::window::take_accent_update() {
+            self.accent = read_windows_accent_palette();
+            self.push_state_to_ui(None);
+        }
+        self.assignments.observe(&self.settings.monitors);
+        let Some(notice) = self.setup.as_ref().and_then(|s| s.take_change()) else {
+            return;
+        };
+        use crate::linux::setup::SetupState;
+        // Without the extension a running wallpaper is an ordinary fullscreen window covering
+        // the desktop, so stop it until the extension is back.
+        let unloaded = matches!(
+            notice.state,
+            SetupState::Disabled
+                | SetupState::AllDisabled
+                | SetupState::Unsupported
+                | SetupState::Error
+        );
+        if unloaded && self.supervisor.status(&self.settings).worker_count > 0 {
+            self.supervisor.stop();
+            self.assignments.waiting = true;
+            self.sync_tray_tooltip();
+            self.push_state_to_ui(None);
+        } else if notice.state == SetupState::Ready && std::mem::take(&mut self.assignments.waiting)
+        {
+            self.try_auto_resume();
+            self.sync_tray_tooltip();
+            self.push_state_to_ui(None);
+        } else if let Some(session) = &self.session {
+            session.push_setup(notice);
+        }
     }
 
     fn try_auto_resume(&mut self) -> bool {
@@ -1461,6 +1522,10 @@ impl UiApp {
             toast,
         };
         session.push_state(&snapshot);
+        #[cfg(target_os = "linux")]
+        if let Some(setup) = &self.setup {
+            session.push_setup(setup.notice());
+        }
     }
 
     fn handle_tray(&mut self, cmd: TrayCommand) {
@@ -1608,6 +1673,12 @@ impl UiApp {
             }
             #[cfg(target_os = "linux")]
             UiRequest::QuitApp => self.running = false,
+            #[cfg(target_os = "linux")]
+            UiRequest::EnableGnomeExtension => {
+                if let Some(setup) = &self.setup {
+                    setup.request_enable();
+                }
+            }
             UiRequest::StopWallpaper => {
                 self.supervisor.stop();
                 self.sync_tray_tooltip();

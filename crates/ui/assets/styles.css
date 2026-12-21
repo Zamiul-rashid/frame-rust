@@ -2337,6 +2337,20 @@ html[data-platform="linux"] .header-tab-row {
   overflow-y: visible;
 }
 
+/* Linux: GNOME Shell extension setup notice. */
+.setup-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  padding: 8px 16px;
+  background: rgba(255, 185, 0, 0.14);
+  border-bottom: 1px solid rgba(255, 185, 0, 0.45);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.setup-notice button { flex-shrink: 0; }
 :root[data-platform="linux"] .live-meta.is-error {
   max-width: 260px;
   overflow: hidden;
