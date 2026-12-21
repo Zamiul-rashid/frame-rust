@@ -109,7 +109,15 @@
     const root = document.documentElement;
     if (platform !== "linux" || root.dataset.platform === "linux") return;
     root.dataset.platform = "linux";
+    // Loose GIF files are their own library type; without it they are counted but filtered out.
+    LIB_TYPES.push("GIF");
+    state.libFilters.types.add("GIF");
+    buildFilterDrawers();
     for (const el of document.querySelectorAll("[data-linux-only]")) el.hidden = false;
+    // Image wallpapers play through libmpv on Linux.
+    LIB_TYPES.push("Image");
+    state.libFilters.types.add("Image");
+    buildFilterDrawers();
     const cmd = document.querySelector(".yt-cmd-chip");
     if (cmd) cmd.textContent = "pipx install yt-dlp";
     captureI18nDefaults();
@@ -1647,6 +1655,13 @@
     }
   }
 
+  /** The type checkbox an item belongs to; Linux also lists still images and GIFs. */
+  function filterType(type) {
+    if (document.documentElement.dataset.platform === "linux" && /^(image|gif)$/i.test(type)) {
+      return "Image";
+    }
+    return type;
+  }
 
   function getFilteredLibrary() {
     const q = state.search.trim().toLowerCase();
@@ -1658,7 +1673,7 @@
       if (f.mediaOnly && !w.mediaIntegration) return false;
       if (f.customizableOnly && (!w.properties || w.properties.length === 0)) return false;
       if (f.hideAnime && (w.tags || []).some((t) => String(t).toLowerCase() === "anime")) return false;
-      if (f.types.size > 0 && !f.types.has(w.wallpaperType)) return false;
+      if (f.types.size > 0 && !f.types.has(filterType(w.wallpaperType))) return false;
       if (f.ratings.size < WE_RATINGS.length) {
         const rating = w.contentRating || "Everyone";
         if (!f.ratings.has(rating)) return false;
