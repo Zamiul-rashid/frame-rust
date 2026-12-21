@@ -7,6 +7,7 @@
 
 mod capture;
 mod pulse;
+mod sessions;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -14,6 +15,7 @@ use std::time::Duration;
 
 use crate::media::MediaMetadataSnapshot;
 pub use capture::WasapiLoopbackCapture;
+pub use sessions::OtherAudioMonitor;
 
 /// Stop flag shared with a worker thread, with a condition variable to cut its waits short.
 #[derive(Default)]
@@ -49,27 +51,6 @@ impl Signal {
             let _ = self.cvar.wait_timeout(guard, duration);
         }
     }
-}
-
-/// Linux placeholder for the other-application audio detector; never reports playback.
-pub struct OtherAudioMonitor;
-
-impl OtherAudioMonitor {
-    /// Returns a placeholder monitor (per-application session detection is a later slice).
-    #[must_use]
-    pub fn start() -> Self {
-        tracing::debug!("other-app audio detection is not supported on Linux yet");
-        Self
-    }
-
-    /// Always returns `false`.
-    #[must_use]
-    pub fn is_other_app_playing(&self) -> bool {
-        false
-    }
-
-    /// Does nothing (there is no background thread to stop).
-    pub fn stop(&mut self) {}
 }
 
 /// Linux placeholder for the media session monitor; never reports a media session.
