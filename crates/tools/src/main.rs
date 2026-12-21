@@ -895,6 +895,14 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let scale_mode = VideoScaleMode::parse(scale_str)
         .ok_or_else(|| format!("invalid --scale `{scale_str}` (use fill|fit|stretch|center)"))?;
 
+    #[cfg(target_os = "linux")]
+    if linux::is_animated_webp(&media_path) {
+        let page = linux::animated_webp_page(&media_path, scale_str)?;
+        let mut web_args = vec![page.to_string_lossy().into_owned()];
+        web_args.extend_from_slice(flag_args);
+        return phase3::cmd_run_web(&web_args);
+    }
+
     let backend_str = parse_str_flag(flag_args, "--backend").unwrap_or("gpu-next-zero-copy");
     let backend = MpvRenderBackend::parse(backend_str).ok_or_else(|| {
         format!(
@@ -1039,7 +1047,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     }
     // Linux windows map with their first frame, so the ready event waits for it.
     #[cfg(target_os = "linux")]
-    let mut first_frame = linux::FirstFrameGate::new(ready_event.clone());
+    let mut first_frame = linux::FirstFrameGate::new(ready_event.clone(), &media_path);
     frame_desktop_host::lower_process_priority_below_normal();
 
     let mut other_audio_mon = watch_other_audio.then(OtherAudioMonitor::start);

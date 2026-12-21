@@ -1,12 +1,14 @@
 //! Linux pieces of the worker CLI: Wayland monitor diagnostics (`probe-desktop`), the libmpv/EGL
-//! `bench-video` runner, the first-frame gate behind `--ready-event` for `run-video`, and the
-//! process-group replacement of the Windows `KillOnCloseJob` used to stop `yt-dlp`.
+//! `bench-video` runner, the first-frame gate behind `--ready-event` for `run-video`, animated
+//! WebP through the web view, and the process-group replacement of the Windows `KillOnCloseJob` used to stop `yt-dlp`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io;
+use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -180,20 +182,27 @@ pub(crate) fn cmd_bench_video(args: &[String]) -> Result<(), String> {
 /// The ready event is sent after this long even without a frame, so a slow source cannot keep the
 /// previous wallpaper worker alive until the UI's own deadline.
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long after libmpv reached the end of a file a first frame may still show up.
+const END_OF_FILE_GRACE: Duration = Duration::from_secs(2);
 
 /// Holds back `--ready-event` of `run-video` until the first frame is on screen.
 pub(crate) struct FirstFrameGate {
     event: Option<String>,
+    media: String,
     started: Instant,
+    ended: Option<Instant>,
     presented: bool,
 }
 
 impl FirstFrameGate {
-    /// Creates a gate that signals `event` (if any) once every player presented a frame.
-    pub(crate) fn new(event: Option<String>) -> Self {
+    /// Creates a gate that signals `event` (if any) once every player presented a frame of
+    /// the local file `media`.
+    pub(crate) fn new(event: Option<String>, media: &Path) -> Self {
         Self {
             event,
+            media: media.display().to_string(),
             started: Instant::now(),
+            ended: None,
             presented: false,
         }
     }
@@ -205,11 +214,13 @@ impl FirstFrameGate {
     }
 
     /// Checks the players and signals the event when the first frame is up, or after
-    /// [`FIRST_FRAME_TIMEOUT`] without one.
+    /// [`FIRST_FRAME_TIMEOUT`] when only some monitors have one.
     ///
     /// # Errors
     ///
-    /// Fails when libmpv reports before the first frame that it could not play the media.
+    /// Fails, without signalling, when libmpv reports that it could not play the media, or when
+    /// no player has shown a frame by the timeout or shortly after the end of the file. The
+    /// media is a local file, so no frame can be expected after that.
     pub(crate) fn poll(&mut self, players: &HashMap<String, VideoPlayer>) -> Result<(), String> {
         if self.presented {
             return Ok(());
@@ -224,16 +235,134 @@ impl FirstFrameGate {
             }
         }
         self.presented = all_presented(players);
+        if !players.is_empty() && !players.values().any(VideoPlayer::first_frame_presented) {
+            if self.ended.is_none() && players.values().any(VideoPlayer::eof_reached) {
+                self.ended = Some(Instant::now());
+            }
+            if self.started.elapsed() >= FIRST_FRAME_TIMEOUT
+                || self
+                    .ended
+                    .is_some_and(|at| at.elapsed() >= END_OF_FILE_GRACE)
+            {
+                return Err(format!(
+                    "no picture can be shown from `{}`: it is damaged, has no video, or uses a \
+                     format libmpv cannot decode",
+                    self.media
+                ));
+            }
+            return Ok(());
+        }
         if (self.presented || self.started.elapsed() >= FIRST_FRAME_TIMEOUT)
             && let Some(event) = self.event.take()
         {
             if !self.presented {
-                tracing::warn!("no video frame after 8 s; signaling ready anyway");
+                tracing::warn!("some monitors have no video frame yet; signaling ready anyway");
             }
             frame_desktop_host::signal_named_event(&event);
         }
         Ok(())
     }
+}
+
+/// Returns `true` when `path` holds an animated WebP image, which FFmpeg (and so libmpv) cannot
+/// decode. The `VP8X` chunk that starts such a file carries an animation flag.
+pub(crate) fn is_animated_webp(path: &Path) -> bool {
+    let mut header = [0u8; 21];
+    File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .is_ok()
+        && &header[..4] == b"RIFF"
+        && &header[8..16] == b"WEBPVP8X"
+        && header[20] & 0x02 != 0
+}
+
+/// CSS `object-fit` for a `--scale` value.
+fn object_fit(scale: &str) -> &'static str {
+    match scale.to_ascii_lowercase().as_str() {
+        "fit" => "contain",
+        "stretch" => "fill",
+        "center" => "none",
+        _ => "cover",
+    }
+}
+
+/// The page showing an animated WebP; `FIT` is the CSS `object-fit`. A paused web view does not
+/// stop image animations, so `setPaused` swaps the image for a still copy on a canvas.
+const ANIMATED_PAGE: &str = r#"<!DOCTYPE html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden }
+img, canvas { width: 100%; height: 100%; object-fit: FIT }
+canvas { display: none }
+</style>
+<img id="image" src="image.webp" alt="">
+<canvas id="still"></canvas>
+<script>
+const image = document.getElementById("image");
+const still = document.getElementById("still");
+function freeze() {
+  still.width = image.naturalWidth;
+  still.height = image.naturalHeight;
+  still.getContext("2d").drawImage(image, 0, 0);
+  still.style.display = "block";
+  image.style.display = "none";
+}
+window.wallpaperPropertyListener = {
+  setPaused(paused) {
+    image.onload = null;
+    if (!paused) {
+      still.style.display = "none";
+      image.style.display = "";
+    } else if (image.complete && image.naturalWidth) {
+      freeze();
+    } else {
+      image.onload = freeze;
+    }
+  }
+};
+</script>
+"#;
+
+/// Writes a one-image web page for the animated WebP `media` below the user cache directory and
+/// returns that directory. The image is decoded once first, so that a damaged file is an error
+/// instead of an empty page.
+pub(crate) fn animated_webp_page(media: &Path, scale: &str) -> Result<PathBuf, String> {
+    let fail = |what: &str, err: &dyn std::fmt::Display| {
+        format!(
+            "cannot show the animated WebP `{}`: {what}: {err}",
+            media.display()
+        )
+    };
+    let bytes = std::fs::read(media).map_err(|e| fail("read failed", &e))?;
+    image::load_from_memory_with_format(&bytes, image::ImageFormat::WebP)
+        .map_err(|e| fail("it is damaged", &e))?;
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    let mut hasher = DefaultHasher::new();
+    media.hash(&mut hasher);
+    scale.hash(&mut hasher);
+    let dir = cache
+        .join("frame-rust/animated-webp")
+        .join(format!("{:016x}", hasher.finish()));
+    std::fs::create_dir_all(&dir).map_err(|e| fail("cannot create the page", &e))?;
+    let page = ANIMATED_PAGE.replace("FIT", object_fit(scale));
+    // Without a project file the web runner would capture audio and read media information.
+    let project = br#"{"type":"web","file":"index.html","general":{"supportsaudioprocessing":false,"supportsmultimedia":false}}"#;
+    // Renamed into place: an older worker showing the same file may be reading it.
+    for (name, content) in [
+        ("image.webp", bytes.as_slice()),
+        ("index.html", page.as_bytes()),
+        ("project.json", project.as_slice()),
+    ] {
+        let partial = dir.join(format!("{name}.{}", std::process::id()));
+        std::fs::write(&partial, content)
+            .and_then(|()| std::fs::rename(&partial, dir.join(name)))
+            .map_err(|e| fail("cannot create the page", &e))?;
+    }
+    Ok(dir)
 }
 
 /// Returns `true` once every player (at least one) has put a video frame on screen.
@@ -361,6 +490,27 @@ mod tests {
     use std::io::{BufRead, BufReader};
 
     use super::*;
+
+    #[test]
+    fn only_animated_webp_is_recognized() {
+        let dir = std::env::temp_dir().join(format!("frame-webp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let webp = |flags: u8| {
+            let mut bytes = b"RIFF\x20\0\0\0WEBPVP8X\x0a\0\0\0".to_vec();
+            bytes.push(flags);
+            bytes.resize(40, 0);
+            let path = dir.join(format!("{flags}.webp"));
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        assert!(is_animated_webp(&webp(0x02)));
+        assert!(!is_animated_webp(&webp(0x10)));
+        assert!(!is_animated_webp(&dir.join("missing.webp")));
+        // A header alone is not a decodable image.
+        let error = animated_webp_page(&webp(0x02), "fill").unwrap_err();
+        assert!(error.contains("it is damaged"), "{error}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn unknown_monitor_names_the_connected_ones() {

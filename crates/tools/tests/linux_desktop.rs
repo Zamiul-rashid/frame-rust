@@ -98,3 +98,70 @@ fn unknown_monitor_is_named_in_the_error() {
         "{error}"
     );
 }
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("frame-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Runs `ffmpeg` on a synthetic input; `args` is split at spaces and `out` is appended.
+fn ffmpeg(args: &str, out: &Path) {
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .args(args.split(' '))
+        .arg(out)
+        .status()
+        .expect("ffmpeg is needed to make the test media");
+    assert!(status.success(), "ffmpeg {args}");
+}
+
+#[test]
+#[ignore = "needs the isolated headless GNOME shell and ffmpeg"]
+fn media_without_a_picture_fails_and_is_never_ready() {
+    let dir = scratch("bad");
+    std::fs::write(dir.join("empty.png"), b"").unwrap();
+    std::fs::write(dir.join("text.jpg"), b"hello\n").unwrap();
+    ffmpeg("sine=duration=2 -c:a aac", &dir.join("audio.mp4"));
+    for (index, name) in ["empty.png", "text.jpg", "audio.mp4"].iter().enumerate() {
+        let event_name = format!("b{}-{index}", std::process::id());
+        let event = NamedEvent::create(&event_name).unwrap();
+        let mut worker = spawn_worker(&dir.join(name), &event_name);
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = worker.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                let _ = worker.kill();
+                panic!("{name}: the worker kept running");
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        println!("{name}: {status} after {:?}", start.elapsed());
+        assert_eq!(status.code(), Some(1), "{name}");
+        assert!(!event.is_signaled(), "{name}: ready was signalled");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[ignore = "needs the isolated headless GNOME shell and ffmpeg"]
+fn animated_webp_becomes_ready() {
+    let dir = scratch("webp");
+    let image = dir.join("anim.webp");
+    ffmpeg(
+        "testsrc2=size=480x270:rate=10:duration=2 -c:v libwebp_anim -loop 0",
+        &image,
+    );
+    let name = format!("w{}", std::process::id());
+    let event = NamedEvent::create(&name).unwrap();
+    let mut worker = spawn_worker(&image, &name);
+    println!(
+        "anim.webp: ready after {:?}",
+        wait_ready(&event, &mut worker)
+    );
+    let status = terminate(&mut worker);
+    assert_eq!(status.code(), Some(0), "{status}");
+    let _ = std::fs::remove_dir_all(dir);
+}

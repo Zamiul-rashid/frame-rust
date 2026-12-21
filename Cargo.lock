@@ -1103,6 +1103,7 @@ dependencies = [
  "frame-scene",
  "frame-video",
  "frame-web",
+ "image",
  "rustix",
  "serde_json",
  "tracing",
