@@ -442,6 +442,7 @@
   "toast.dropNoNew": "拖放的文件中没有新的受支持壁纸",
   "toast.extractedArchive": "已将 {title}（{kind}）解压到壁纸库",
   "toast.folderNotFound": "未找到文件夹：{path}",
+  "toast.importMissing": "文件不存在：{path}",
   "toast.imported": "已导入 {name}",
   "toast.importedCount": "已导入 {count} 张壁纸",
   "toast.importedFolder": "已导入文件夹 {name}",

@@ -443,6 +443,7 @@
   "toast.dropNoNew": "Bırakılan öğelerde yeni desteklenen duvar kağıdı yok",
   "toast.extractedArchive": "{title} ({kind}) kitaplığa çıkarıldı",
   "toast.folderNotFound": "Klasör bulunamadı: {path}",
+  "toast.importMissing": "Böyle bir dosya yok: {path}",
   "toast.imported": "{name} içe aktarıldı",
   "toast.importedCount": "{count} duvar kağıdı içe aktarıldı",
   "toast.importedFolder": "{name} klasörü içe aktarıldı",

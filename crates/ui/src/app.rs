@@ -2580,6 +2580,21 @@ impl UiApp {
                 let owner = self.session.as_ref().map(|s| s.window.raw_hwnd());
                 let language = self.settings.language.clone();
                 if let Some(chosen) = pick_wallpaper_file_dialog(owner, &language) {
+                    // GTK hands back whatever was typed, even if there is no such file.
+                    #[cfg(target_os = "linux")]
+                    if !chosen.is_file() {
+                        let path = chosen.display().to_string();
+                        let message = self.tr_ui_fmt(
+                            "toast.importMissing",
+                            "No such file: {path}",
+                            &[("path", path.as_str())],
+                        );
+                        self.push_state_to_ui(Some(UiToast {
+                            kind: "error".into(),
+                            message,
+                        }));
+                        return;
+                    }
                     if crate::archive::is_supported_archive(&chosen) {
                         match crate::archive::extract_wallpaper_archive(&chosen) {
                             Ok(extracted) => {
