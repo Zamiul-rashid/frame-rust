@@ -2,7 +2,7 @@
 //!
 //! [`DesktopHost`], [`WallpaperWindow`], [`DesktopEmbedTarget`] and [`enumerate_monitors`] are
 //! real (see `host.rs`, `window.rs`, `monitor.rs`). Windows-only pieces that have no Linux
-//! meaning (the system tray, application wallpapers, the synthetic 24H2 host) remain
+//! meaning (application wallpapers, the synthetic 24H2 host) remain
 //! **uninhabited** placeholders in `unsupported.rs`: a private `std::convert::Infallible` field,
 //! a constructor returning [`DesktopHostError::Unsupported`], and `match self.never {}` bodies.
 //! Free functions return a neutral value or `Unsupported`.
@@ -18,6 +18,7 @@ mod signals;
 mod system;
 mod threads;
 mod toplevel;
+mod tray;
 mod unsupported;
 mod wayland;
 mod window;
@@ -34,7 +35,8 @@ pub use process::{
     lower_process_priority_below_normal, lower_process_tree_priority_below_normal,
     trim_process_tree_working_sets, trim_process_working_set,
 };
-pub use unsupported::{EmbeddedAppWallpaper, Synthetic24h2Host, SystemTrayIcon};
+pub use tray::{SystemTrayIcon, set_tray_wake_handler, take_tray_activation_token};
+pub use unsupported::{EmbeddedAppWallpaper, Synthetic24h2Host};
 pub use window::WallpaperWindow;
 
 /// Embedding strategy a Linux desktop host can use to place wallpaper windows behind the shell.
@@ -146,7 +148,6 @@ mod tests {
             Err(DesktopHostError::Unsupported(_))
         ));
         assert!(Synthetic24h2Host::create(PixelRect::new(0, 0, 0, 0)).is_err());
-        assert!(SystemTrayIcon::new("frame-rust").is_err());
         assert_eq!(list_top_level_shell_windows(), (0, Vec::new()));
         assert_eq!(poll_left_mouse_button(), (false, false));
     }

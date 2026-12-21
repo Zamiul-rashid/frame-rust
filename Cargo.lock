@@ -980,6 +980,7 @@ dependencies = [
 name = "frame-desktop-host"
 version = "2.4.0"
 dependencies = [
+ "png",
  "raw-window-handle",
  "rustix",
  "smithay-client-toolkit",
