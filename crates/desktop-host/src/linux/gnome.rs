@@ -17,12 +17,16 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
+use zbus::blocking::connection::Builder;
 use zbus::blocking::fdo::DBusProxy;
 use zbus::blocking::{Connection, Proxy};
 use zbus::names::BusName;
+use zbus::proxy::CacheProperties;
 
 use super::backend::{BackendKind, BackendMonitor, LogicalRect, ShellBackend};
+use super::threads::join_bounded;
 use crate::{CursorSnapshot, DesktopHostError, MonitorInfo, Result};
 
 /// Well-known bus name owned by the extension.
@@ -33,6 +37,19 @@ const OBJECT_PATH: &str = "/io/github/frame_rust/Wallpaper";
 const INTERFACE: &str = "io.github.frame_rust.Wallpaper1";
 /// Protocol version this client speaks.
 const PROTOCOL_VERSION: u32 = 1;
+
+/// Upper bound for any call to the extension, so a hung shell cannot stall the caller forever.
+const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Builds a proxy for the extension that caches no properties: zbus fills its cache with a
+/// `GetAll` that ignores the method timeout, so a reply that never comes would block forever.
+fn extension_proxy(connection: &Connection) -> zbus::Result<Proxy<'static>> {
+    zbus::blocking::proxy::Builder::<Proxy>::new(connection)
+        .destination(BUS_NAME)?
+        .path(OBJECT_PATH)?
+        .interface(INTERFACE)?
+        .cache_properties(CacheProperties::No)
+        .build()
+}
 
 /// A monitor's physical description paired with its logical stage rectangle.
 ///
@@ -150,7 +167,8 @@ type CursorSlot = Arc<Mutex<Option<(i32, i32, i32)>>>;
 
 /// Client of the GNOME Shell extension; see the module docs.
 ///
-/// Dropping it closes the bus connection, which ends the signal thread, and joins that thread.
+/// Dropping it closes the bus connection, which ends the signal threads, and waits a bounded
+/// time for them.
 pub(crate) struct GnomeShellBackend {
     cursor: CursorSlot,
     layout_changed: Arc<AtomicBool>,
@@ -189,15 +207,11 @@ impl Drop for GnomeShellBackend {
         if let Err(err) = self.connection.clone().close() {
             tracing::warn!(error = %err, "closing the GNOME extension D-Bus connection failed");
         }
-        if let Some(worker) = self.worker.take()
-            && worker.join().is_err()
-        {
-            tracing::warn!("the GNOME cursor signal thread panicked");
+        if let Some(worker) = self.worker.take() {
+            join_bounded(worker, "GNOME cursor signals");
         }
-        if let Some(watch) = self.owner_watch.take()
-            && watch.join().is_err()
-        {
-            tracing::warn!("the GNOME extension owner watch thread panicked");
+        if let Some(watch) = self.owner_watch.take() {
+            join_bounded(watch, "GNOME extension owner watch");
         }
     }
 }
@@ -248,8 +262,7 @@ impl OwnerTracker {
 ///
 /// Uses a fresh proxy, so no cached `Version` of a previous owner is trusted.
 fn register_with_extension(connection: &Connection) -> std::result::Result<(), String> {
-    let proxy =
-        Proxy::new(connection, BUS_NAME, OBJECT_PATH, INTERFACE).map_err(|err| err.to_string())?;
+    let proxy = extension_proxy(connection).map_err(|err| err.to_string())?;
     let version: u32 = proxy
         .get_property("Version")
         .map_err(|err| err.to_string())?;
@@ -280,16 +293,20 @@ fn missing(reason: &dyn std::fmt::Display) -> DesktopHostError {
 /// [`DesktopHostError::GnomeExtensionMissing`] when the session bus is unreachable, the name has
 /// no owner, `Version` differs from 1, or `Register()` fails.
 pub(crate) fn connect_gnome_backend() -> Result<GnomeShellBackend> {
-    let connection = Connection::session().map_err(|err| missing(&err))?;
+    let connection = Builder::session()
+        .and_then(|builder| builder.method_timeout(CALL_TIMEOUT).build())
+        .map_err(|err| missing(&err))?;
     let bus_name = BusName::try_from(BUS_NAME).map_err(|err| missing(&err))?;
-    let dbus = DBusProxy::new(&connection).map_err(|err| missing(&err))?;
+    let dbus = DBusProxy::builder(&connection)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .map_err(|err| missing(&err))?;
     if !dbus.name_has_owner(bus_name).map_err(|err| missing(&err))? {
         return Err(missing(&format!(
             "{BUS_NAME} has no owner on the session bus"
         )));
     }
-    let proxy =
-        Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE).map_err(|err| missing(&err))?;
+    let proxy = extension_proxy(&connection).map_err(|err| missing(&err))?;
     let version: u32 = proxy.get_property("Version").map_err(|err| missing(&err))?;
     if version != PROTOCOL_VERSION {
         return Err(missing(&format!(
@@ -410,6 +427,15 @@ mod tests {
                 height: logical.3,
             },
         })
+    }
+
+    /// Manual check: the extension never answers a property read.
+    #[test]
+    #[ignore = "needs a private D-Bus session with the mute mock (see linux/scripts/run-dbus-tests.sh)"]
+    fn a_silent_extension_is_an_error_not_a_hang() {
+        let started = std::time::Instant::now();
+        assert!(connect_gnome_backend().is_err());
+        assert!(started.elapsed() < CALL_TIMEOUT + Duration::from_secs(2));
     }
 
     #[test]
