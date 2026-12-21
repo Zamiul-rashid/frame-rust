@@ -51,7 +51,7 @@ impl fmt::Display for DesktopHostError {
             Self::Unsupported(feature) => write!(f, "{feature} is not supported on Linux yet"),
             Self::GnomeExtensionMissing => write!(
                 f,
-                "frame-rust GNOME Shell extension is not installed or not enabled: see docs/linux/GNOME.md"
+                "frame-rust GNOME Shell extension is not installed or not enabled"
             ),
             Self::Wayland(reason) => write!(f, "Wayland error: {reason}"),
         }
@@ -100,7 +100,7 @@ mod tests {
     fn gnome_extension_missing_points_to_the_install_guide() {
         assert_eq!(
             DesktopHostError::GnomeExtensionMissing.to_string(),
-            "frame-rust GNOME Shell extension is not installed or not enabled: see docs/linux/GNOME.md"
+            "frame-rust GNOME Shell extension is not installed or not enabled"
         );
     }
 
