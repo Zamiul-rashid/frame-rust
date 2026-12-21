@@ -18,6 +18,8 @@ pub mod i18n;
 pub mod instance;
 #[cfg(windows)]
 pub mod ipc;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 pub mod protocol;
 #[cfg(windows)]
