@@ -54,7 +54,7 @@ sudo apt install build-essential pkg-config libasound2-dev libvulkan1 mesa-vulka
 env -u WAYLAND_DISPLAY -u DISPLAY cargo xtask ci
 ```
 
-- **Known flake:** `frame-render` GPU tests segfault in about 3 of 10 parallel runs on multi-GPU machines (Intel + NVIDIA). It never happens with `RUST_TEST_THREADS=1` or on lavapipe only (`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`), which is what CI uses. It predates the port, and fixing it means touching the owner's tests, so raise it with the owner.
+- **Known flake:** `frame-render` GPU tests segfault in about 3 of 10 parallel runs on multi-GPU machines (Intel + NVIDIA). It never happens with `RUST_TEST_THREADS=1`. Local lavapipe (Mesa 26.2) has not crashed in 60 runs, but the GitHub runner's older lavapipe crashed once in two CI runs, so the Linux CI job runs `frame-render` tests with `--test-threads=1`. It predates the port, and fixing it means touching the owner's tests, so raise it with the owner.
 - **Windows check without Windows:** `cargo clippy -p <crate> --all-targets --target x86_64-pc-windows-msvc -- -D warnings` works for pkg, scene, audio, video, web, desktop-host and ui. render, script and tools can't be checked this way because rquickjs needs `lib.exe`, so real Windows CI on the fork is required before any upstream PR.
 - **Live GNOME testing without risking your session:** `linux/scripts/headless-gnome.sh start NAME [--monitor 1920x1080]...`, then `run NAME -- <cmd>`, then `stop NAME`. It runs a private headless gnome-shell with the real extension plus a test-only helper extension (screenshots, tab list, monitor config). Read the script header first.
 - D-Bus unit tests that need a service: `linux/scripts/run-dbus-tests.sh` (uses `dbus-mock-extension.py`).
