@@ -20,7 +20,9 @@ use wayland_client::protocol::wl_output;
 use wayland_client::{Connection, EventQueue, QueueHandle};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 
+use super::toplevel::Toplevels;
 use super::window::WindowShared;
 use crate::{DesktopHostError, Result};
 
@@ -39,6 +41,8 @@ pub(crate) struct WaylandState {
     outputs_dirty: bool,
     /// Per-window shared state keyed by `wl_surface` id; entries die with their window.
     windows: HashMap<ObjectId, Weak<WindowShared>>,
+    /// Other applications' windows, on compositors with `zwlr_foreign_toplevel_manager_v1`.
+    pub(crate) toplevels: Toplevels,
 }
 
 impl WaylandState {
@@ -108,11 +112,22 @@ pub(crate) fn connect() -> Result<(Connection, EventQueue<WaylandState>, Wayland
         layer_shell,
         outputs_dirty: false,
         windows: HashMap::new(),
+        toplevels: Toplevels::default(),
+    };
+    let roundtrip = |queue: &mut EventQueue<WaylandState>, state: &mut WaylandState| {
+        queue
+            .roundtrip(state)
+            .map_err(|err| DesktopHostError::Wayland(format!("Wayland roundtrip failed: {err}")))
     };
     for _ in 0..2 {
-        queue
-            .roundtrip(&mut state)
-            .map_err(|err| DesktopHostError::Wayland(format!("Wayland roundtrip failed: {err}")))?;
+        roundtrip(&mut queue, &mut state)?;
+    }
+    // Bound after the outputs, so that `output_enter` can name them.
+    state.toplevels.available = globals
+        .bind::<ZwlrForeignToplevelManagerV1, _, _>(&qh, 1..=3, ())
+        .is_ok();
+    if state.toplevels.available {
+        roundtrip(&mut queue, &mut state)?;
     }
     Ok((conn, queue, state))
 }
