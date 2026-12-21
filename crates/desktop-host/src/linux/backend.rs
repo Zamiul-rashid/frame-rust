@@ -3,6 +3,7 @@
 //! [`select_backend`] is a pure decision from what the compositor advertises and
 //! `XDG_CURRENT_DESKTOP`. [`ShellBackend`] hides the chosen mechanism from the desktop host.
 
+use super::signals::ShellState;
 use super::{gnome, layer_shell::LayerShellBackend};
 use crate::{DesktopHostError, Result};
 
@@ -55,6 +56,21 @@ pub(crate) trait ShellBackend: Send {
     /// Returns the latest cursor report `(x, y, monitor_index)` in logical stage coordinates,
     /// or `None` before the first report or when the backend cannot track the cursor.
     fn latest_cursor(&self) -> Option<(i32, i32, i32)>;
+
+    /// Returns the latest window state, or `None` when this backend does not report it.
+    fn window_state(&self) -> Option<ShellState> {
+        None
+    }
+
+    /// Returns `true` while a window state change has not been taken yet.
+    fn window_state_pending(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` once after the window state changed.
+    fn take_window_state_changed(&self) -> bool {
+        false
+    }
 }
 
 /// Chooses the backend: layer shell if advertised, else GNOME when `xdg_current_desktop`
