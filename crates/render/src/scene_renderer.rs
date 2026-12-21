@@ -4147,7 +4147,7 @@ impl SceneRenderer {
             None
         };
 
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         if let Some(error) = stats.unsupported_video_texture {
             return Err(RenderError::TextureUpload(error));
         }
@@ -7270,7 +7270,7 @@ struct LoadStats {
     sounds_loaded: usize,
     lights_loaded: usize,
     effects_skipped: Vec<String>,
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     unsupported_video_texture: Option<String>,
     video_textures: Vec<(Arc<GpuTexture>, VideoTexturePlayer)>,
 }
@@ -10313,7 +10313,7 @@ fn try_load_or_cache_texture(
                 return Some(arc);
             }
             Err(err) => {
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "linux")))]
                 {
                     stats.unsupported_video_texture = Some(format!("{tex_ref}: {err}"));
                 }

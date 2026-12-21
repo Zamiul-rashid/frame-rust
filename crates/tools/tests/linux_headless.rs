@@ -143,11 +143,12 @@ fn linux_headless_cli_smoke() {
     ]);
     assert!(compared.contains("64x64"), "{compared}");
 
-    // MP4 scene textures must fail explicitly rather than render as a static image.
+    // As on Windows, an undecodable video texture (or a missing libmpv) does not fail the scene:
+    // the renderer warns and the layer gets the white fallback texture.
     let fake_mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom";
     let video_tex = build_synthetic_tex_v3(0, 0, 2, 2, 2, 2, -1, false, fake_mp4);
     fs::write(root.join("extracted/materials/bg.tex"), video_tex).unwrap();
-    let error = dir.failure(&[
+    dir.success(&[
         "render-scene",
         "extracted",
         "--out",
@@ -155,11 +156,14 @@ fn linux_headless_cli_smoke() {
         "--size",
         "64x64",
     ]);
-    assert!(
-        error.contains("embedded MP4 video textures are unsupported"),
-        "{error}"
-    );
-    assert!(!root.join("video.png").exists());
+    let white = build_synthetic_tex_v3(0, 0, 64, 64, 64, 64, -1, false, &[255; 64 * 64 * 4]);
+    TexFile::from_bytes(&white)
+        .unwrap()
+        .write_png(0, &root.join("white.png"))
+        .unwrap();
+    let report = compare_png_files(&root.join("white.png"), &root.join("video.png"), None)
+        .expect("decode and compare generated image");
+    assert!(report.p99_channel_error <= 3, "{report:?}");
 }
 
 #[test]
