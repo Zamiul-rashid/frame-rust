@@ -14,7 +14,7 @@ use serde_json::Value;
 use webkit2gtk::{
     HardwareAccelerationPolicy, LoadEvent, PermissionRequestExt, PolicyDecisionExt,
     PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt,
-    URIResponseExt, WebViewExt,
+    SnapshotOptions, SnapshotRegion, URIResponseExt, WebViewExt,
 };
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
@@ -107,6 +107,117 @@ fn pause_js(paused: bool) -> String {
 /// Limits `js` to documents of `origin`, so host data never reaches a page navigated elsewhere.
 fn only_on_origin(origin: &str, js: &str) -> String {
     format!("if (window.location.origin === \"{origin}\") {{\n{js}\n}}")
+}
+
+/// Pauses or resumes `<video>` and `<audio>` of a page without the shim; carries no host data.
+fn remote_media_js(paused: bool) -> String {
+    let action = if paused {
+        r#"if (!m.paused) { m.dataset.frameResume = "1"; m.pause(); }"#
+    } else {
+        r#"if (m.dataset.frameResume) { delete m.dataset.frameResume; m.play().catch(function() {}); }"#
+    };
+    format!("document.querySelectorAll(\"video,audio\").forEach(function(m) {{ {action} }});")
+}
+
+/// Pauses pages the shim does not reach (after a redirect to a website), from the host side: the
+/// web view is hidden, so WebKit stops animating it, and its window shows a still of it instead.
+#[derive(Clone)]
+struct Freezer {
+    view: webkit2gtk::WebView,
+    window: gtk::Window,
+    still: Rc<RefCell<Option<gtk::cairo::ImageSurface>>>,
+    /// Whether the host wants the page paused.
+    paused: Rc<Cell<bool>>,
+    muted: Rc<Cell<bool>>,
+}
+
+impl Freezer {
+    fn new(view: webkit2gtk::WebView, window: gtk::Window, muted: bool) -> Self {
+        let still: Rc<RefCell<Option<gtk::cairo::ImageSurface>>> = Rc::default();
+        // Lets the handler below paint where the theme would draw the window background.
+        window.set_app_paintable(true);
+        let painted = Rc::clone(&still);
+        window.connect_draw(move |window, cr| {
+            if let Some(still) = painted.borrow().as_ref() {
+                let (scale_x, scale_y) = still.device_scale();
+                let allocation = window.allocation();
+                cr.scale(
+                    f64::from(allocation.width()) * scale_x / f64::from(still.width().max(1)),
+                    f64::from(allocation.height()) * scale_y / f64::from(still.height().max(1)),
+                );
+                if cr.set_source_surface(still, 0.0, 0.0).is_ok() {
+                    let _ = cr.paint();
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        Self {
+            view,
+            window,
+            still,
+            paused: Rc::default(),
+            muted: Rc::new(Cell::new(muted)),
+        }
+    }
+
+    /// Returns whether the page is a website, out of the shim's reach.
+    fn is_remote(&self) -> bool {
+        self.view.uri().is_some_and(|u| u.starts_with("https://"))
+    }
+
+    /// Freezes a remote page if the host wants it paused; does nothing for the wallpaper's own.
+    fn freeze(&self) {
+        if !self.paused.get() || !self.is_remote() {
+            return;
+        }
+        self.view.set_is_muted(true);
+        run_unguarded(&self.view, &remote_media_js(true));
+        let this = self.clone();
+        self.view.snapshot(
+            SnapshotRegion::Visible,
+            SnapshotOptions::NONE,
+            gtk::gio::Cancellable::NONE,
+            move |result| {
+                if !this.paused.get() {
+                    return;
+                }
+                let still = result
+                    .ok()
+                    .and_then(|s| gtk::cairo::ImageSurface::try_from(s).ok());
+                // A view that is already hidden has nothing to snapshot; keep the older still.
+                if still.is_some() {
+                    *this.still.borrow_mut() = still;
+                }
+                this.view.hide();
+                this.window.queue_draw();
+            },
+        );
+    }
+
+    fn set_paused(&self, paused: bool) {
+        self.paused.set(paused);
+        if paused {
+            self.freeze();
+        } else {
+            if !self.view.is_visible() {
+                self.view.show();
+                self.still.borrow_mut().take();
+            }
+            self.view.set_is_muted(self.muted.get());
+            run_unguarded(&self.view, &remote_media_js(false));
+        }
+    }
+
+    fn set_muted(&self, muted: bool) {
+        self.muted.set(muted);
+        self.view
+            .set_is_muted(muted || (self.paused.get() && self.is_remote()));
+    }
+}
+
+/// Runs `js` in whatever page `view` shows; for scripts that carry no host data.
+fn run_unguarded(view: &webkit2gtk::WebView, js: &str) {
+    view.evaluate_javascript(js, None, None, gtk::gio::Cancellable::NONE, |_| {});
 }
 
 /// The monitor a Linux web wallpaper window is placed on.
@@ -233,6 +344,7 @@ pub struct WebWallpaperView {
     _seed: webkit2gtk::WebView,
     _assets: Arc<AssetServer>,
     window: gtk::Window,
+    freezer: Freezer,
     /// Physical size of the monitor, the space cursor positions are in.
     width: Cell<u32>,
     height: Cell<u32>,
@@ -352,6 +464,7 @@ impl WebWallpaperView {
             .build_gtk(&window)
             .map_err(|e| WebError::WebView(e.to_string()))?;
 
+        let freezer = Freezer::new(webview.webview(), window.clone(), config.muted);
         harden(
             &webview.webview(),
             &config,
@@ -359,6 +472,7 @@ impl WebWallpaperView {
             assets.entry_url(&config.entry_file),
             target.allow_web_redirects,
             Arc::clone(&page),
+            freezer.clone(),
         );
         webview
             .load_url(&assets.entry_url(&config.entry_file))
@@ -386,6 +500,7 @@ impl WebWallpaperView {
             _seed: seed,
             _assets: assets,
             window,
+            freezer,
             width: Cell::new(config.width.max(1)),
             height: Cell::new(config.height.max(1)),
             dpi_scale,
@@ -427,6 +542,7 @@ impl WebWallpaperView {
         }
         // Carries no host data, so it may also reach a redirected page to pause its audio.
         self.run_script(&pause_js(paused))?;
+        self.freezer.set_paused(paused);
         self.paused = paused;
         if !paused {
             self.needs_media_resync = true;
@@ -465,7 +581,7 @@ impl WebWallpaperView {
             return;
         }
         self.muted = muted;
-        self.webview.webview().set_is_muted(muted);
+        self.freezer.set_muted(muted);
         let _ = self.eval(&format!(
             "window.__frameBridge && window.__frameBridge.setMuted({muted});"
         ));
@@ -693,6 +809,7 @@ fn harden(
     entry_url: String,
     allow_redirects: bool,
     page: Arc<PageState>,
+    freezer: Freezer,
 ) {
     if let Some(settings) = WebViewExt::settings(view) {
         settings.set_allow_file_access_from_file_urls(false);
@@ -757,6 +874,8 @@ fn harden(
         } else if event == LoadEvent::Finished && uri.starts_with("https://") {
             // A remote page cannot report over IPC.
             page.presented.store(true, Ordering::Release);
+            // A redirect that lands while the host has paused.
+            freezer.freeze();
         }
     });
     let crashes = Rc::new(Cell::new(0u32));

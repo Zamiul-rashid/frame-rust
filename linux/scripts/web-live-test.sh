@@ -24,6 +24,18 @@ mkdir "$WORK/site"
 cat >"$WORK/site/remote.html" <<'HTML'
 <!doctype html><title>remote</title><body style="background:#a40">remote page<script>
 window.leaked = false;
+window.frameCount = 0;
+const canvas = document.createElement("canvas");
+canvas.width = 1920; canvas.height = 1080;
+document.addEventListener("DOMContentLoaded", () => document.body.appendChild(canvas));
+(function tick() {
+  const g = canvas.getContext("2d");
+  for (let i = 0; i < 300; i++) {
+    g.fillStyle = "hsl(" + (i * 7 + window.frameCount) % 360 + " 80% 50%)";
+    g.fillRect(Math.random() * 1920, Math.random() * 1080, 120, 120);
+  }
+  window.frameCount++; requestAnimationFrame(tick);
+})();
 window.__frameBridge = {
   dispatchAudio() { window.leaked = true; },
   applyUserProperties() { window.leaked = true; },

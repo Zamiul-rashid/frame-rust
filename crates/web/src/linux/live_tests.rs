@@ -143,6 +143,32 @@ fn descendants(name: &str) -> Vec<u32> {
         .collect()
 }
 
+/// CPU time of every process below this one, in percent of a core over three seconds.
+fn web_cpu(view: &mut WebWallpaperView) -> f64 {
+    let ticks = || -> u64 {
+        descendants("")
+            .iter()
+            .filter_map(|pid| fs::read_to_string(format!("/proc/{pid}/stat")).ok())
+            .filter_map(|stat| {
+                let fields: Vec<u64> = stat
+                    .rsplit_once(") ")?
+                    .1
+                    .split(' ')
+                    .skip(11)
+                    .take(2)
+                    .filter_map(|f| f.parse().ok())
+                    .collect();
+                Some(fields.iter().sum::<u64>())
+            })
+            .sum()
+    };
+    run(view, 1000);
+    let before = ticks();
+    run(view, 3000);
+    // `USER_HZ` is 100 on Linux.
+    ticks().saturating_sub(before) as f64 / 3.0
+}
+
 fn media_plays_and_seeks(view: &mut WebWallpaperView) {
     for id in ["v", "a"] {
         let element = format!("document.getElementById('{id}')");
@@ -362,4 +388,31 @@ fn web_view_against_a_live_compositor() {
     assert_eq!(query(&mut c, "window.assetResult"), "\"refused\"");
     assert!(!c.wants_media(), "the remote page used the wallpaper IPC");
     println!("redirects on: {url}: no bridge data, no IPC, assets refused");
+
+    // A remote page has no shim: pausing hides its view and shows a still.
+    let frames = |c: &mut WebWallpaperView| {
+        run(c, 500);
+        let before = number(c, "window.frameCount");
+        run(c, 1000);
+        number(c, "window.frameCount") - before
+    };
+    assert!(frames(&mut c) > 10.0);
+    let visible = web_cpu(&mut c);
+    // What pausing did before: a script the remote page has no shim for.
+    c.run_script(&pause_js(true)).expect("script");
+    let script_only = web_cpu(&mut c);
+    c.run_script(&pause_js(false)).expect("script");
+    c.set_paused(true).expect("pause");
+    let frozen = web_cpu(&mut c);
+    println!(
+        "remote page CPU: {visible:.0}% visible, {script_only:.0}% script pause, {frozen:.0}% frozen"
+    );
+    let paused = frames(&mut c);
+    assert!(paused <= 1.0, "{paused} frames while paused");
+    assert!(!c.webview.webview().is_visible());
+    assert!(c.freezer.still.borrow().is_some(), "no still to show");
+    c.set_paused(false).expect("resume");
+    assert!(frames(&mut c) > 10.0, "did not resume");
+    assert!(c.webview.webview().is_visible());
+    println!("redirected page: frozen while paused, animating again after");
 }
