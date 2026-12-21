@@ -127,9 +127,19 @@ fn main() -> ExitCode {
             "{cmd} is unsupported on this platform; only headless commands are available"
         )),
         #[cfg(target_os = "linux")]
-        "probe-desktop" | "test-gdi-embed" | "bench-wgpu-24h2" | "bench-video" | "run-web"
-        | "test-web-shim" | "probe-audio" | "run-app" | "run-wallpaper" => Err(format!(
-            "{cmd} is unsupported on this platform; only headless commands are available"
+        "test-gdi-embed" => Err(format!(
+            "{cmd} is unsupported on this platform: GDI is Windows-only (use `run-color` to test \
+             wallpaper placement)"
+        )),
+        #[cfg(target_os = "linux")]
+        "bench-wgpu-24h2" => Err(format!(
+            "{cmd} is unsupported on this platform: it compares Windows 11 24H2 swapchain styles; \
+             Linux always renders with Vulkan on Wayland"
+        )),
+        #[cfg(target_os = "linux")]
+        "run-app" => Err(format!(
+            "{cmd} is unsupported on this platform. {}",
+            linux::APP_UNSUPPORTED
         )),
         "help" | "--help" | "-h" => {
             print_help();
@@ -150,6 +160,7 @@ fn main() -> ExitCode {
     } else {
         result
     };
+
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -1131,6 +1142,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
 
         // Video decoding/presentation runs on mpv's own GPU thread; host thread sleeps
         // cleanly in the OS kernel with ~0.0% CPU usage!
+        #[cfg(windows)]
         host.wait_for_events(500);
         #[cfg(target_os = "linux")]
         host.wait_for_events(if first_frame.pending() { 20 } else { 500 });
@@ -1416,6 +1428,7 @@ fn cmd_probe_audio(args: &[String]) -> Result<(), String> {
     let start = Instant::now();
     let mut max_peak = 0.0f32;
     let mut ticks = 0u32;
+    #[cfg(windows)]
     println!("Probing Windows WASAPI loopback audio for {seconds}s...");
     #[cfg(target_os = "linux")]
     println!("Probing PulseAudio/PipeWire loopback audio for {seconds}s...");
@@ -1660,14 +1673,23 @@ fn print_help() {
           compare <ref> <cand> [--diff-out <png>]
           list-library [--extra-dir <path>] [--type <kind>] [--we-assets <path>]
           show-config [--config <path>]
+          video-thumb <video> <out.jpg>
+          probe-libmpv [--mpv-dll <path>]
         Desktop commands (Wayland, see docs/linux.md):
+          run-wallpaper [id-or-title-or-path] [--monitor NAME] [--fps N] [--volume 0..100] [--mute|--unmute] [--high-perf] [--we-assets <path>] [--config <path>] [--save] [--seconds N]
           run-color [--fps N] [--seconds N] [--monitor NAME] [--no-pause]
           run-scene <scene-dir-or-pkg> [--fps N] [--seconds N] [--monitor NAME] [--we-assets <path>] [--no-pause] [--high-perf] [--mute] [--volume 0..100]
           run-live2d <model3-or-dir> [--fps N] [--seconds N] [--monitor NAME] [--high-perf] [--no-pause] [--no-tray]
-          run-video <video-gif-image-or-project-dir> [--seconds N] [--monitor NAME] [--backend software] [--mute]
+          run-video <video-gif-image-or-project-dir> [--seconds N] [--monitor NAME] [--scale fill|fit|stretch|center] [--backend software] [--unmute] [--volume 0..100] [--no-pause]
+          run-stream <stream-project-dir> [--monitor NAME] [--unmute] [--seconds N] (needs yt-dlp)
+          run-web <web-dir-or-html> [--fps N] [--seconds N] [--monitor NAME] [--no-pause]
+          test-web-shim [--seconds N]
+          probe-desktop
+          bench-video <video> [--seconds N] [--monitor NAME]
+        Diagnostics:
+          probe-audio [--seconds N]
         Unsupported commands:
-          probe-desktop, test-gdi-embed, bench-wgpu-24h2, bench-video, run-web,
-          test-web-shim, probe-audio, run-app, run-wallpaper"
+          test-gdi-embed, bench-wgpu-24h2, run-app"
     );
 }
 

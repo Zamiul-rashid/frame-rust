@@ -228,17 +228,22 @@ fn linux_headless_reports_unsupported_and_invalid_commands() {
     ] {
         assert!(help.contains(command), "{command} absent from help");
     }
-    let unsupported_help = help.split_once("Unsupported commands:").unwrap().1;
-    for unsupported in [
-        "probe-desktop",
-        "test-gdi-embed",
-        "bench-wgpu-24h2",
-        "bench-video",
+    for command in [
+        "run-wallpaper",
+        "run-color",
+        "run-scene",
+        "run-live2d",
+        "run-video",
+        "run-stream",
         "run-web",
         "test-web-shim",
-        "run-app",
-        "run-wallpaper",
+        "probe-desktop",
+        "bench-video",
     ] {
+        assert!(help.contains(command), "{command} absent from help");
+    }
+    let unsupported_help = help.split_once("Unsupported commands:").unwrap().1;
+    for unsupported in ["test-gdi-embed", "bench-wgpu-24h2", "run-app"] {
         assert!(unsupported_help.contains(unsupported));
         let error = dir.failure(&[unsupported]);
         assert!(error.contains("unsupported on this platform"), "{error}");
@@ -258,6 +263,40 @@ fn linux_headless_reports_unsupported_and_invalid_commands() {
     ]);
     assert!(error.contains("No `.model3.json`"), "{error}");
     assert!(!root.join("live2d.png").exists());
+}
+
+#[test]
+fn linux_headless_run_wallpaper_dispatch_reports_unsupported_types() {
+    let dir = FixtureDir::new();
+    let root = &dir.0;
+    fs::write(root.join("tool.exe"), "MZ").unwrap();
+    for (input, expected) in [
+        (
+            "tool.exe",
+            "Application wallpapers are not supported on Linux",
+        ),
+        ("missing-wallpaper", "not found on disk or in library"),
+    ] {
+        let error = dir.failure(&["run-wallpaper", input, "--no-tray"]);
+        assert!(error.contains(expected), "{input}: {error}");
+    }
+    assert!(
+        dir.failure(&["run-wallpaper"])
+            .contains("No wallpaper specified")
+    );
+}
+
+#[test]
+fn linux_headless_desktop_commands_fail_cleanly_without_a_compositor() {
+    let dir = FixtureDir::new();
+    fs::write(dir.0.join("clip.mp4"), "not a video").unwrap();
+    for args in [
+        &["probe-desktop"][..],
+        &["run-wallpaper", "clip.mp4"][..],
+        &["run-video", "clip.mp4"][..],
+    ] {
+        dir.failure(args);
+    }
 }
 
 #[test]
