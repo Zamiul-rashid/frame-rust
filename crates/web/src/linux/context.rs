@@ -29,6 +29,13 @@ fn storage_dir(base: Option<PathBuf>, id: &str) -> PathBuf {
         .join(id)
 }
 
+/// Returns the data directory of wallpaper `id`, creating it.
+pub(super) fn data_dir(id: &str) -> PathBuf {
+    let dir = storage_dir(frame_scene::linux_paths::data_home(), id);
+    private_dir(&dir);
+    dir
+}
+
 /// Setting this to `1` lets web wallpapers run without the sandbox where it cannot start.
 const OPT_OUT_VARIABLE: &str = "FRAME_ALLOW_UNSANDBOXED_WEB";
 
@@ -101,7 +108,7 @@ fn sandbox_enabled() -> Result<bool> {
 }
 
 /// Creates `dir` (and parents) readable by this user only.
-fn private_dir(dir: &Path) {
+pub(super) fn private_dir(dir: &Path) {
     if let Err(err) = fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -113,9 +120,8 @@ fn private_dir(dir: &Path) {
 
 fn new_context(id: &str) -> Result<WebContext> {
     let sandbox = sandbox_enabled()?;
-    let data = storage_dir(frame_scene::linux_paths::data_home(), id);
+    let data = data_dir(id);
     let cache = storage_dir(frame_scene::linux_paths::cache_home(), id);
-    private_dir(&data);
     private_dir(&cache);
     let manager = WebsiteDataManager::builder()
         .base_data_directory(data.to_string_lossy().as_ref())

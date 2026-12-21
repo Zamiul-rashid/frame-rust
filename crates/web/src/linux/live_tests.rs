@@ -214,6 +214,20 @@ fn assert_restored(view: &mut WebWallpaperView, what: &str) {
     println!("{what}: pause and properties restored");
 }
 
+/// The host's `localStorage` behaves like the native one.
+fn storage_behaves(view: &mut WebWallpaperView) {
+    let checks = "(() => { const s = localStorage; s.clear(); s.a = 1; s.setItem('b', 2); \
+        const keys = Object.keys(s).join(); const out = [window.__frameStorage, s instanceof Storage, \
+        s.a, s.getItem('b'), s.length, keys, 'a' in s, s.key(0), s.getItem('none')]; delete s.a; \
+        s.removeItem('b'); out.push(s.length); s.setItem('secret', 'from-a'); \
+        try { s.setItem('big', 'x'.repeat(6e6)); } catch (e) { out.push(e.name); } return out; })()";
+    assert_eq!(
+        query(view, checks),
+        r#"[true,true,"1","2",2,"a,b",true,"a",null,0,"QuotaExceededError"]"#
+    );
+    println!("localStorage: the host's store behaves like Storage");
+}
+
 #[test]
 #[ignore = "needs linux/scripts/web-live-test.sh (headless compositor and HTTPS page)"]
 fn web_view_against_a_live_compositor() {
@@ -272,6 +286,8 @@ fn web_view_against_a_live_compositor() {
     // Storage is per folder, shared by that folder's views, and persists.
     let origin_a = a._assets.origin();
     query(&mut a, "localStorage.setItem('secret', 'from-a'); 0");
+    run(&mut a, 200);
+    storage_behaves(&mut a);
     let mut a2 = view(&root_a, false);
     run(&mut a2, 1500);
     assert_eq!(

@@ -20,6 +20,7 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use super::context::seed_view;
 use super::server::AssetServer;
+use super::store::{self, Store};
 use super::{init_gtk, layer, pump_events_for};
 use crate::error::{Result, WebError};
 use crate::host::{WebIpcMessage, WebWallpaperConfig};
@@ -171,6 +172,23 @@ fn parse_ipc_message(body: &str) -> Vec<WebIpcMessage> {
     }
 }
 
+/// Consumes a `frameStorage` message; returns `false` for anything else.
+fn save_storage(store: Option<&Store>, body: &str) -> bool {
+    // Cheap test first: every other message is parsed by `parse_ipc_message`.
+    if !body.starts_with(r#"{"type":"frameStorage""#) {
+        return false;
+    }
+    let ops = serde_json::from_str::<Value>(body).ok();
+    if let Some(store) = store
+        && let Some(ops) = ops.as_ref().and_then(|v| v.get("ops")?.as_array())
+        && let Err(err) = store.apply(ops)
+    {
+        tracing::warn!(error = %err, "cannot save the wallpaper's localStorage");
+        eprintln!("Warning: cannot save the web wallpaper's localStorage: {err}");
+    }
+    true
+}
+
 /// Returns whether the top-level page may navigate to `uri`: the wallpaper's own `origin` (which
 /// ends in `/`), and any `https://` website when the user allows redirects.
 fn navigation_allowed(uri: &str, origin: &str, allow_redirects: bool) -> bool {
@@ -300,11 +318,12 @@ impl WebWallpaperView {
         let origin = assets.origin();
         let preload_js = only_on_origin(
             origin.trim_end_matches('/'),
-            &format!("{HOST_PRELOAD_JS}{shim_js}"),
+            &format!("{}{HOST_PRELOAD_JS}{shim_js}", store::PRELOAD_JS),
         );
         let page: Arc<PageState> = Arc::default();
         let page_sink = Arc::clone(&page);
         let ipc_origin = origin.clone();
+        let store = assets.store().cloned();
 
         let ipc_inbox: Arc<Mutex<Vec<WebIpcMessage>>> = Arc::default();
         let ipc_sink = Arc::clone(&ipc_inbox);
@@ -323,7 +342,7 @@ impl WebWallpaperView {
                 if !req.uri().to_string().starts_with(&ipc_origin) {
                     return;
                 }
-                if page_sink.record(req.body()) {
+                if page_sink.record(req.body()) || save_storage(store.as_ref(), req.body()) {
                     return;
                 }
                 if let Ok(mut guard) = ipc_sink.lock() {

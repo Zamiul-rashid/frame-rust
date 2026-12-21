@@ -9,6 +9,8 @@ mod layer;
 pub(crate) mod media;
 pub(crate) mod paths;
 mod server;
+mod share;
+mod store;
 pub(crate) mod view;
 
 use std::cell::Cell;
