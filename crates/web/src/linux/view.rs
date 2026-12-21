@@ -127,6 +127,14 @@ fn logical_extent(physical: u32, dpi_scale: f32) -> i32 {
     ((physical as f32 / dpi_scale.max(0.5)).round() as i32).max(1)
 }
 
+/// Maps a monitor-local physical coordinate to what the shim expects: it divides by the
+/// `devicePixelRatio` the document started with, which differs from the physical scale under
+/// fractional scaling and after a scale change.
+fn shim_coordinate(physical: i32, physical_extent: u32, css_extent: i32, page_dpr: f64) -> i32 {
+    let fraction = f64::from(physical) / f64::from(physical_extent.max(1));
+    (fraction * f64::from(css_extent) * page_dpr).round() as i32
+}
+
 /// Parses one `window.ipc.postMessage` body from the shim.
 fn parse_ipc_message(body: &str) -> Vec<WebIpcMessage> {
     let Ok(val) = serde_json::from_str::<Value>(body) else {
@@ -322,6 +330,11 @@ impl WebWallpaperView {
             .map_err(|e| WebError::WebView(e.to_string()))?;
 
         window.show_all();
+        // Synthetic events carry the input, so real pointer events pass through to the desktop.
+        // With DevTools enabled the view stays clickable, to reach "Inspect Element".
+        if !config.devtools {
+            window.input_shape_combine_region(Some(&gtk::cairo::Region::create()));
+        }
         pump_events_for(Duration::ZERO);
 
         tracing::info!(
@@ -584,6 +597,44 @@ impl WebWallpaperView {
     ) -> Result<()> {
         self.eval(&build_directory_files_js(property_name, files, removed)?)
     }
+
+    /// Forwards a monitor-local mouse move (physical pixels) as synthetic DOM events.
+    pub fn forward_mouse_move(&self, local_x: i32, local_y: i32) -> Result<()> {
+        self.forward_mouse_move_with_buttons(local_x, local_y, 0)
+    }
+
+    /// Forwards a mouse move with button state (`1` = primary button held).
+    pub fn forward_mouse_move_with_buttons(
+        &self,
+        local_x: i32,
+        local_y: i32,
+        buttons: u8,
+    ) -> Result<()> {
+        let (x, y) = self.shim_position(local_x, local_y);
+        self.eval(&format!(
+            "window.__frameBridge && window.__frameBridge.dispatchMouseMove({x}, {y}, {buttons});"
+        ))
+    }
+
+    /// Forwards a primary button press or release (plus `click` on release).
+    pub fn forward_mouse_button(&self, local_x: i32, local_y: i32, is_down: bool) -> Result<()> {
+        let (x, y) = self.shim_position(local_x, local_y);
+        self.eval(&format!(
+            "window.__frameBridge && window.__frameBridge.dispatchMouseButton({x}, {y}, {is_down});"
+        ))
+    }
+
+    fn shim_position(&self, local_x: i32, local_y: i32) -> (i32, i32) {
+        let dpr = match self.page.dpr_milli.load(Ordering::Acquire) {
+            0 => f64::from(self.window.scale_factor()),
+            milli => f64::from(milli) / 1000.0,
+        };
+        let allocation = self.window.allocation();
+        (
+            shim_coordinate(local_x, self.width.get(), allocation.width(), dpr),
+            shim_coordinate(local_y, self.height.get(), allocation.height(), dpr),
+        )
+    }
 }
 
 impl Drop for WebWallpaperView {
@@ -608,6 +659,14 @@ mod tests {
         assert_eq!(logical_extent(1920, 1.0), 1920);
         assert_eq!(logical_extent(2880, 1.5), 1920);
         assert_eq!(logical_extent(0, 2.0), 1);
+    }
+
+    #[test]
+    fn shim_coordinates_undo_gtk_integer_scaling() {
+        // 100%: unchanged.
+        assert_eq!(shim_coordinate(960, 1920, 1920, 1.0), 960);
+        // 150% on 2880 px: 1920 logical, GTK scale 2; the shim divides by 2 -> 960 CSS px.
+        assert_eq!(shim_coordinate(1440, 2880, 1920, 2.0), 1920);
     }
 
     #[test]
