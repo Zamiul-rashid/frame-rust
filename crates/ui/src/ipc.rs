@@ -1057,7 +1057,7 @@ fn property_to_ui(key: &str, prop: &ProjectProperty) -> Option<UiPropertyItem> {
     let label = if stripped.is_empty() {
         key.to_string()
     } else {
-        stripped
+        readable_label(stripped)
     };
 
     let step = if raw_type == "slider" {
@@ -1150,6 +1150,19 @@ pub fn build_monitor_items(monitors: &[MonitorInfo], settings: &AppSettings) -> 
         .collect()
 }
 
+/// Wallpaper Engine stores its built-in property names as localization keys such as
+/// `ui_browse_properties_scheme_color`; shows those as words (`Scheme color`).
+fn readable_label(label: String) -> String {
+    let Some(words) = label.strip_prefix("ui_browse_properties_") else {
+        return label;
+    };
+    let mut words = words.replace('_', " ");
+    if let Some(first) = words.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    words
+}
+
 /// Strips inline HTML tags (`<h4>`, `<br>`, `<b>`, etc.) frequently embedded in WE `project.json` labels.
 #[must_use]
 pub fn strip_html_tags(input: &str) -> String {
@@ -1224,6 +1237,14 @@ pub fn resolve_existing_dir(raw: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shows_built_in_property_keys_as_words() {
+        let label = |text: &str| readable_label(text.to_string());
+        assert_eq!(label("ui_browse_properties_scheme_color"), "Scheme color");
+        assert_eq!(label("Wave Speed"), "Wave Speed");
+        assert_eq!(label("ui_browse_properties_"), "");
+    }
 
     #[test]
     fn strips_we_html_property_labels_cleanly() {
