@@ -114,6 +114,8 @@
     state.libFilters.types.add("GIF");
     buildFilterDrawers();
     for (const el of document.querySelectorAll("[data-linux-only]")) el.hidden = false;
+    // Spanning one wallpaper across monitors is not supported on Linux yet.
+    for (const el of document.querySelectorAll('[data-display-mode="span"]')) el.hidden = true;
     // Image wallpapers play through libmpv on Linux.
     LIB_TYPES.push("Image");
     state.libFilters.types.add("Image");
