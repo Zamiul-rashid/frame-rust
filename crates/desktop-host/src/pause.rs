@@ -496,6 +496,13 @@ fn is_window_cloaked(hwnd: HWND) -> bool {
     res.is_ok() && cloaked != 0
 }
 
+/// Tool, no-activate and click-through windows are desktop replacements, docks and overlays rather
+/// than applications, so covering a monitor must not count as maximized or fullscreen.
+#[cfg(windows)]
+const fn is_overlay_tool_style(ex_style: u32) -> bool {
+    (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0)) != 0
+}
+
 #[cfg(windows)]
 fn sample_maximized_monitors(ignored_hwnds: &HashSet<isize>) -> Vec<isize> {
     struct EnumCtx<'a> {
@@ -528,9 +535,11 @@ fn sample_maximized_monitors(ignored_hwnds: &HashSet<isize>) -> Vec<isize> {
         };
         // Ignore disabled windows, owned popups/drag ghosts, and tool/no-activate/click-through overlays
         // (even if Windows reports `IsZoomed` on a full-monitor Snap/overlay host).
-        let is_overlay_tool =
-            (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0)) != 0;
-        if (style & WS_DISABLED.0) != 0 || has_owner || is_overlay_tool || is_window_cloaked(hwnd) {
+        if (style & WS_DISABLED.0) != 0
+            || has_owner
+            || is_overlay_tool_style(ex_style)
+            || is_window_cloaked(hwnd)
+        {
             return BOOL(1);
         }
 
@@ -659,6 +668,13 @@ fn sample_foreground_window(
         None
     };
 
+    // Desktop replacements (e.g. rustyfiles) put a monitor-sized tool window in the foreground when
+    // the desktop is clicked. Keep the exe name so per-application rules still match it.
+    // SAFETY: Read-only extended style query on valid `fg`.
+    if is_overlay_tool_style(unsafe { GetWindowLongPtrW(fg, GWL_EXSTYLE) } as u32) {
+        return (None, fg_exe);
+    }
+
     // Prefer DWM extended frame bounds (accurate without invisible drop-shadow borders).
     let mut rect = RECT::default();
     // SAFETY: Querying `DWMWA_EXTENDED_FRAME_BOUNDS` into `RECT`.
@@ -752,6 +768,17 @@ mod tests {
                 .iter()
                 .all(|(_, r)| *r == PauseReason::MaximizedWindow)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn overlay_tool_styles_are_not_application_windows() {
+        // Extended styles seen on rustyfiles' desktop window and on a maximized Chromium window.
+        assert!(is_overlay_tool_style(0x0020_0080));
+        assert!(!is_overlay_tool_style(0x0028_0100));
+        assert!(is_overlay_tool_style(WS_EX_NOACTIVATE.0));
+        assert!(is_overlay_tool_style(WS_EX_TRANSPARENT.0));
+        assert!(!is_overlay_tool_style(0));
     }
 
     #[test]
