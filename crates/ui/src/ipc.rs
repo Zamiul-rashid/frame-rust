@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::catalog::CatalogItem;
+use crate::protocol::UI_ORIGIN;
 use crate::sources::{ExternalSourceQuery, ExternalWallpaperItem};
 use crate::supervisor::SupervisorStatus;
 use crate::updater::UpdateCheckResult;
@@ -531,6 +532,8 @@ pub struct UiComboOption {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSettingsDto {
+    /// Host operating system (`"windows"` or `"linux"`), used by the UI for platform wording.
+    pub platform: &'static str,
     /// UI language code (`"en"`, `"zh-CN"`, or `"tr"`).
     pub language: String,
     /// Quality preset identifier (`"low"`, `"medium"`, `"high"`, `"ultra"`, or `"custom"`).
@@ -604,6 +607,7 @@ pub struct UiSettingsDto {
 impl From<&AppSettings> for UiSettingsDto {
     fn from(s: &AppSettings) -> Self {
         Self {
+            platform: std::env::consts::OS,
             language: s.language.clone(),
             quality_preset: s.quality_preset.clone(),
             target_fps: s.target_fps,
@@ -723,13 +727,13 @@ fn format_preview_urls(key: &str, path: &Path) -> (String, String, bool) {
         .is_some_and(|e| e.eq_ignore_ascii_case("gif") || e.eq_ignore_ascii_case("webp"));
     match stamp {
         Some(v) => (
-            format!("https://frameui.localhost/preview/{key}?v={v}"),
-            format!("https://frameui.localhost/preview/{key}?mode=thumb&v={v}"),
+            format!("{UI_ORIGIN}/preview/{key}?v={v}"),
+            format!("{UI_ORIGIN}/preview/{key}?mode=thumb&v={v}"),
             is_animated,
         ),
         None => (
-            format!("https://frameui.localhost/preview/{key}"),
-            format!("https://frameui.localhost/preview/{key}?mode=thumb"),
+            format!("{UI_ORIGIN}/preview/{key}"),
+            format!("{UI_ORIGIN}/preview/{key}?mode=thumb"),
             is_animated,
         ),
     }
@@ -1325,6 +1329,25 @@ mod tests {
         assert_eq!(a, a_again);
         assert_ne!(a, b);
         assert!(a.starts_with("wp_"));
+    }
+
+    #[test]
+    fn preview_urls_use_the_platform_origin() {
+        let (full, thumb, animated) = format_preview_urls("wp_1", Path::new("missing.gif"));
+        #[cfg(windows)]
+        assert_eq!(full, "https://frameui.localhost/preview/wp_1");
+        #[cfg(target_os = "linux")]
+        assert_eq!(full, "frameui://localhost/preview/wp_1");
+        assert_eq!(thumb, format!("{full}?mode=thumb"));
+        assert!(animated);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn managed_deletable_path_blocks_linux_system_paths() {
+        for path in ["/", "/etc", "/usr/bin", "/tmp/.."] {
+            assert!(!is_managed_deletable_path(Path::new(path)), "{path}");
+        }
     }
 
     #[test]

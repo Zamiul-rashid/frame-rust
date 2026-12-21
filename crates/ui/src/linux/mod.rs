@@ -5,3 +5,4 @@
 pub(crate) mod http;
 pub(crate) mod open;
 pub(crate) mod process;
+pub(crate) mod worker;

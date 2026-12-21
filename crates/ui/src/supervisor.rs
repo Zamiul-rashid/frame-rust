@@ -7,8 +7,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
+#[cfg(windows)]
 use std::mem::size_of;
+#[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -20,16 +23,27 @@ use frame_scene::{AppSettings, StreamTelemetry};
 use serde::Serialize;
 
 use crate::i18n::{tr_fmt, tr_or};
+#[cfg(target_os = "linux")]
+use crate::linux::worker::{
+    OwnedJobObject, OwnedNamedEvent, die_with_parent, terminate_child, tree_memory_mb,
+    wait_for_stopping_workers,
+};
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+#[cfg(windows)]
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
+#[cfg(windows)]
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RETIRING_WORKER_MAX_WAIT: Duration = Duration::from_secs(12);
 
@@ -73,8 +87,10 @@ struct WorkerSlot {
 
 /// RAII Win32 manual-reset named event used to detect when a newly spawned wallpaper worker
 /// has painted its first frame so the previous worker can be retired with zero blank gap.
+#[cfg(windows)]
 struct OwnedNamedEvent(HANDLE);
 
+#[cfg(windows)]
 impl OwnedNamedEvent {
     fn create(name: &str) -> Option<Self> {
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
@@ -90,6 +106,7 @@ impl OwnedNamedEvent {
     }
 }
 
+#[cfg(windows)]
 impl Drop for OwnedNamedEvent {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -109,8 +126,10 @@ struct RetiringWorker {
 }
 
 /// RAII Win32 Job Object ensuring all spawned child processes terminate on drop.
+#[cfg(windows)]
 pub(crate) struct OwnedJobObject(HANDLE);
 
+#[cfg(windows)]
 impl OwnedJobObject {
     pub(crate) fn new_kill_on_close() -> Result<Self, String> {
         // SAFETY: `CreateJobObjectW(None, None)` creates an anonymous Job Object handle.
@@ -146,6 +165,7 @@ impl OwnedJobObject {
     }
 }
 
+#[cfg(windows)]
 impl Drop for OwnedJobObject {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -264,9 +284,8 @@ impl WallpaperSupervisor {
                 Ok(pair) => pair,
                 Err(err) => {
                     // New spawn failed immediately: tear down displaced workers cleanly.
-                    for mut c in old_children {
-                        let _ = c.kill();
-                        let _ = c.wait();
+                    for c in old_children {
+                        terminate_child(c);
                     }
                     return Err(err);
                 }
@@ -350,9 +369,8 @@ impl WallpaperSupervisor {
             self.completed_network_bytes = self
                 .completed_network_bytes
                 .saturating_add(take_slot_bytes(&slot.telemetry));
-            if let Some(mut child) = slot.child.take() {
-                let _ = child.kill();
-                let _ = child.wait();
+            if let Some(child) = slot.child.take() {
+                terminate_child(child);
             }
         }
     }
@@ -478,10 +496,9 @@ impl WallpaperSupervisor {
             let already_exited = matches!(r.child.try_wait(), Ok(Some(_)) | Err(_));
             let ready = ready_keys.contains(&r.monitor_key);
             if already_exited || ready || replacement_gone || timed_out {
-                let mut retired = self.retiring.swap_remove(idx);
+                let retired = self.retiring.swap_remove(idx);
                 if !already_exited {
-                    let _ = retired.child.kill();
-                    let _ = retired.child.wait();
+                    terminate_child(retired.child);
                 }
             } else {
                 idx += 1;
@@ -489,7 +506,23 @@ impl WallpaperSupervisor {
         }
     }
 
+    /// Queries the memory (PSS) of all running workers and their helper processes in MiB.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn worker_memory_mb(&self) -> Option<f32> {
+        let pids: Vec<u32> = self
+            .workers
+            .values()
+            .filter_map(|slot| slot.child.as_ref().map(Child::id))
+            .collect();
+        if pids.is_empty() {
+            return None;
+        }
+        tree_memory_mb(&pids)
+    }
+
     /// Queries total live Working Set memory across all running workers in MiB.
+    #[cfg(windows)]
     #[must_use]
     pub fn worker_memory_mb(&self) -> Option<f32> {
         let mut total_bytes: usize = 0;
@@ -617,7 +650,10 @@ impl WallpaperSupervisor {
         if monitor_key != "default" {
             cmd.arg("--monitor").arg(monitor_key);
         } else if settings.display_mode.eq_ignore_ascii_case("span") {
+            #[cfg(windows)]
             cmd.arg("--span");
+            #[cfg(target_os = "linux")]
+            tracing::warn!("span mode is not supported on Linux; showing a copy per monitor");
         }
         if let Some(ev_name) = ready_event_name {
             cmd.arg("--ready-event").arg(ev_name);
@@ -650,8 +686,11 @@ impl WallpaperSupervisor {
             } else {
                 Stdio::null()
             })
-            .stderr(stderr_stdio)
-            .creation_flags(CREATE_NO_WINDOW);
+            .stderr(stderr_stdio);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        #[cfg(target_os = "linux")]
+        die_with_parent(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|e| {
             let msg = format!("Failed to launch wallpaper worker: {e}");
@@ -680,11 +719,10 @@ impl WallpaperSupervisor {
 
     /// Kills retiring workers that overlap `monitor_key` (`"default"` overlaps every display).
     fn terminate_retiring_children(&mut self, monitor_key: &str) {
-        for mut r in self.retiring.extract_if(.., |r| {
+        for r in self.retiring.extract_if(.., |r| {
             monitor_key == "default" || r.monitor_key == "default" || r.monitor_key == monitor_key
         }) {
-            let _ = r.child.kill();
-            let _ = r.child.wait();
+            terminate_child(r.child);
         }
     }
 
@@ -744,10 +782,16 @@ fn shorten_error_line(line: &str) -> String {
 }
 
 fn terminate_slot(slot: &mut WorkerSlot) {
-    if let Some(mut child) = slot.child.take() {
-        let _ = child.kill();
-        let _ = child.wait();
+    if let Some(child) = slot.child.take() {
+        terminate_child(child);
     }
+}
+
+/// Stops a worker and reaps it.
+#[cfg(windows)]
+fn terminate_child(mut child: Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 impl Default for WallpaperSupervisor {
@@ -759,10 +803,14 @@ impl Default for WallpaperSupervisor {
 impl Drop for WallpaperSupervisor {
     fn drop(&mut self) {
         self.terminate_all_children();
+        // Exiting first would cut the workers' clean shutdown short.
+        #[cfg(target_os = "linux")]
+        wait_for_stopping_workers();
     }
 }
 
 /// Resolves `frame-tools.exe` beside the current executable (with workspace target fallbacks).
+#[cfg(windows)]
 #[must_use]
 pub fn resolve_worker_executable() -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
@@ -798,6 +846,14 @@ pub fn resolve_worker_executable() -> PathBuf {
     PathBuf::from("target/debug/frame-tools.exe")
 }
 
+/// Resolves `frame-tools` beside the current executable or on the system (never the working
+/// directory).
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn resolve_worker_executable() -> PathBuf {
+    crate::linux::process::resolve_worker_executable()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -826,6 +882,15 @@ mod tests {
         assert!(!st.paused);
     }
 
+    #[cfg(target_os = "linux")]
+    fn idle_child() -> Child {
+        Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("spawn idle child")
+    }
+
+    #[cfg(windows)]
     fn idle_child() -> Child {
         Command::new("ping")
             .args(["-n", "60", "127.0.0.1"])
@@ -871,6 +936,20 @@ mod tests {
             .collect()
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ready_signal_retires_only_its_own_display() {
+        let mut sup = supervisor_mid_handoff(&["D1", "D2"]);
+        let name = format!("Local\\frame-rust-test-ready-{}", std::process::id());
+        sup.retiring[0].ready_event = OwnedNamedEvent::create(&name);
+        sup.poll_retiring();
+        assert_eq!(retiring_keys(&sup), ["D1", "D2"]);
+        frame_desktop_host::signal_named_event(&name);
+        sup.poll_retiring();
+        assert_eq!(retiring_keys(&sup), ["D2"]);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn ready_signal_retires_only_its_own_display() {
         let mut sup = supervisor_mid_handoff(&["D1", "D2"]);

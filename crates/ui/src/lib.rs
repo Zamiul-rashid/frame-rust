@@ -15,13 +15,13 @@ pub mod i18n;
 #[cfg(any(windows, target_os = "linux"))]
 #[cfg_attr(target_os = "linux", path = "linux/instance.rs")]
 pub mod instance;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod ipc;
 #[cfg(target_os = "linux")]
 mod linux;
 pub mod protocol;
 pub mod sources;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod supervisor;
 pub mod updater;
 #[cfg(any(windows, target_os = "linux"))]
@@ -61,7 +61,7 @@ pub fn logs_dir() -> std::path::PathBuf {
 
 #[cfg(windows)]
 pub use app::{UiApp, UiAppConfig};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use supervisor::{SupervisorStatus, WallpaperSupervisor};
 
 /// Returns the crate identifier for smoke testing the workspace layout.
