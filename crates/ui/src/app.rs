@@ -538,6 +538,9 @@ pub struct UiApp {
     setup: Option<crate::linux::setup::SetupWatcher>,
     #[cfg(target_os = "linux")]
     assignments: crate::linux::setup::AssignmentHistory,
+    /// When to match the workers to the monitors again after they changed.
+    #[cfg(target_os = "linux")]
+    monitors_due: Option<Instant>,
     pending_auto_resume: Option<(u8, Instant)>,
     auto_resume_retries_used: u8,
     running: bool,
@@ -722,6 +725,8 @@ impl UiApp {
             setup: crate::linux::setup::SetupWatcher::start(),
             #[cfg(target_os = "linux")]
             assignments: Default::default(),
+            #[cfg(target_os = "linux")]
+            monitors_due: None,
             pending_auto_resume: None,
             auto_resume_retries_used: 0,
             running: true,
@@ -743,6 +748,9 @@ impl UiApp {
             app.assignments =
                 crate::linux::setup::AssignmentHistory::new(app.settings.monitors.clone());
         }
+
+        #[cfg(target_os = "linux")]
+        crate::linux::monitors::watch();
 
         if app.config.auto_resume {
             let had_assignments = !app.settings.monitors.is_empty();
@@ -1210,6 +1218,8 @@ impl UiApp {
 
             #[cfg(target_os = "linux")]
             self.follow_setup();
+            #[cfg(target_os = "linux")]
+            self.follow_monitors();
 
             // 7. Poll background wallpaper worker liveness + periodic RAM telemetry while visible.
             if self.supervisor.poll() {
@@ -1408,6 +1418,52 @@ impl UiApp {
             tracing::warn!("could not restore the previous wallpaper assignment: {err}");
         }
         true
+    }
+
+    /// Starts the wallpapers of monitors that were plugged in and stops those of monitors that
+    /// are gone, without changing the saved assignments.
+    #[cfg(target_os = "linux")]
+    fn follow_monitors(&mut self) {
+        if crate::linux::monitors::take_change() {
+            // The outputs settle shortly after the signal.
+            self.monitors_due = Some(Instant::now() + Duration::from_millis(500));
+        }
+        if self.monitors_due.is_none_or(|due| Instant::now() < due) || self.supervisor.is_paused() {
+            return;
+        }
+        self.monitors_due = None;
+        if let Some(running) = self.supervisor.worker_keys()
+            && !self.assignments.waiting
+        {
+            let assignments = self
+                .settings
+                .monitors
+                .iter()
+                .filter(|(_, a)| a.wallpaper_path.exists())
+                .map(|(k, a)| (k.clone(), a.wallpaper_path.clone()))
+                .collect();
+            let desired = crate::linux::monitors::desired_workers(
+                &assignments,
+                self.settings.resolved_default_monitor(),
+                &crate::linux::monitors::connected(),
+            );
+            for (key, path) in desired.iter().filter(|(k, _)| !running.contains(k)) {
+                let title = self.find_title_for_path(path);
+                if let Err(err) =
+                    self.supervisor
+                        .apply_on_monitor(key, path.clone(), title, &self.settings)
+                {
+                    tracing::warn!("could not start the wallpaper on {key}: {err}");
+                }
+            }
+            for key in self.supervisor.worker_keys().unwrap_or_default() {
+                if !desired.contains_key(&key) {
+                    self.supervisor.stop_monitor(&key);
+                }
+            }
+            self.sync_tray_tooltip();
+        }
+        self.push_state_to_ui(None);
     }
 
     fn try_auto_resume(&mut self) -> bool {

@@ -196,6 +196,9 @@ pub struct WallpaperSupervisor {
     next_event_seq: u64,
     paused: bool,
     last_error: Option<String>,
+    /// [`Self::stop`] was the last word, so a monitor change must not start anything.
+    #[cfg(target_os = "linux")]
+    halted: bool,
     /// Displaced workers by PID.
     #[cfg(target_os = "linux")]
     displaced: BTreeMap<u32, Displaced>,
@@ -216,6 +219,8 @@ impl WallpaperSupervisor {
             next_event_seq: 1,
             paused: false,
             last_error: None,
+            #[cfg(target_os = "linux")]
+            halted: false,
             #[cfg(target_os = "linux")]
             displaced: BTreeMap::new(),
         }
@@ -240,6 +245,23 @@ impl WallpaperSupervisor {
             "default".to_string()
         } else {
             monitor_key.trim().to_string()
+        };
+        #[cfg(target_os = "linux")]
+        let key = {
+            self.halted = false;
+            if key == "default" {
+                key
+            } else if let Some(target) = crate::linux::monitors::plan_target(
+                &key,
+                settings.resolved_default_monitor(),
+                settings.monitors.keys(),
+                &crate::linux::monitors::connected(),
+            ) {
+                target
+            } else {
+                tracing::info!(monitor = %key, "monitor not connected; its wallpaper stays saved");
+                return Ok(());
+            }
         };
 
         let resolved_title = title.unwrap_or_else(|| {
@@ -353,6 +375,17 @@ impl WallpaperSupervisor {
         self.workers.clear();
         self.paused = false;
         self.last_error = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.halted = true;
+        }
+    }
+
+    /// The keys of the current worker slots; `None` after [`Self::stop`].
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn worker_keys(&self) -> Option<Vec<String>> {
+        (!self.halted).then(|| self.workers.keys().cloned().collect())
     }
 
     /// Pauses or resumes all active wallpapers (stopping workers while paused for guaranteed 0% GPU).
