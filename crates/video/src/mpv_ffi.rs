@@ -538,6 +538,33 @@ unsafe fn load_sym<T: Copy>(lib: &Library, symbol_nul: &'static [u8]) -> Result<
     Ok(*sym)
 }
 
+/// A non-owning [`MpvHandle`] made by [`MpvHandle::borrow`].
+#[cfg(target_os = "linux")]
+pub(crate) struct BorrowedHandle(std::mem::ManuallyDrop<MpvHandle>);
+
+// SAFETY: every `libmpv` client function may be called from any thread, and `borrow` requires
+// the view to be dropped before the owner destroys the core.
+#[cfg(target_os = "linux")]
+unsafe impl Send for BorrowedHandle {}
+
+#[cfg(target_os = "linux")]
+impl std::ops::Deref for BorrowedHandle {
+    type Target = MpvHandle;
+
+    fn deref(&self) -> &MpvHandle {
+        &self.0
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for BorrowedHandle {
+    fn drop(&mut self) {
+        // SAFETY: releases only the library reference; the core stays with its owner and `self.0`
+        // is never used again.
+        unsafe { std::ptr::drop_in_place(&mut self.0.lib) };
+    }
+}
+
 /// RAII wrapper around `mpv_handle*` that calls `mpv_terminate_destroy` on drop
 /// while keeping `Arc<MpvLibrary>` alive until after teardown completes.
 pub struct MpvHandle {
@@ -549,6 +576,20 @@ pub struct MpvHandle {
 }
 
 impl MpvHandle {
+    /// A second view of this core for another thread (libmpv's client API is thread safe).
+    ///
+    /// # Safety
+    ///
+    /// The view must be dropped before `self`, which alone destroys the core.
+    #[cfg(target_os = "linux")]
+    pub(crate) unsafe fn borrow(&self) -> BorrowedHandle {
+        BorrowedHandle(std::mem::ManuallyDrop::new(Self {
+            raw: self.raw,
+            lib: Arc::clone(&self.lib),
+            certificate_failed: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+
     /// Returns the raw `mpv_handle*` (valid while `self` lives) for the render API.
     #[cfg(target_os = "linux")]
     pub(crate) const fn as_raw(&self) -> *mut RawMpvHandle {

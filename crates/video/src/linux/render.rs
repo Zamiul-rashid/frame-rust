@@ -266,6 +266,9 @@ struct ThreadInput {
 
 /// Handle to a running render thread.
 pub(crate) struct RenderThread {
+    /// Reopens the audio output after a sound server restart; dropped (joined) with the thread,
+    /// hence before the mpv core.
+    pub(crate) audio_watch: Option<super::ao_watch::AoWatch>,
     shared: Arc<RenderShared>,
     worker: Option<JoinHandle<()>>,
 }
@@ -308,6 +311,7 @@ impl RenderThread {
         // From here on, dropping `this` (also on the error paths below) stops and joins the thread
         // before the caller can destroy the mpv core or the window.
         let this = Self {
+            audio_watch: None,
             shared,
             worker: Some(worker),
         };
@@ -360,6 +364,8 @@ impl RenderThread {
 impl Drop for RenderThread {
     /// Stops and joins the render thread (see [`Self::stop_and_join`]).
     fn drop(&mut self) {
+        // While frames are still being consumed, so that the core can answer it.
+        self.audio_watch = None;
         self.stop_and_join();
     }
 }

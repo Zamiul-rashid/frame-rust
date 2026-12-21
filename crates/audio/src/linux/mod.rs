@@ -7,6 +7,7 @@
 
 mod capture;
 mod mpris;
+pub(crate) mod output;
 mod pulse;
 mod sessions;
 

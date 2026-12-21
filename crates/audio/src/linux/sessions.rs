@@ -84,7 +84,7 @@ fn monitor_thread(signal: &Signal, playing: &AtomicBool) {
     let mut warned = false;
     while !signal.stopped() {
         let started = Instant::now();
-        if let Err(error) = session(signal, playing) {
+        if let Err(error) = session(signal, playing, &mut warned) {
             playing.store(false, Ordering::Release);
             if started.elapsed() > MAX_BACKOFF {
                 backoff = Duration::from_secs(1);
@@ -93,7 +93,7 @@ fn monitor_thread(signal: &Signal, playing: &AtomicBool) {
             if warned {
                 tracing::debug!(%error, "other-app audio detection unavailable; retrying");
             } else {
-                tracing::warn!(%error, "other-app audio detection unavailable");
+                tracing::warn!(%error, "other-app audio detection unavailable; retrying");
                 warned = true;
             }
             signal.wait(backoff);
@@ -110,7 +110,8 @@ struct Meter<'a> {
     peak: f32,
 }
 
-fn session(signal: &Signal, playing: &AtomicBool) -> Result<(), String> {
+/// Runs detection on one server connection; `lost` is cleared once the server answers again.
+fn session(signal: &Signal, playing: &AtomicBool, lost: &mut bool) -> Result<(), String> {
     let conn = Connection::open(signal)?;
     let own_pid = std::process::id();
     let mut meters: HashMap<u32, Meter<'_>> = HashMap::new();
@@ -122,6 +123,9 @@ fn session(signal: &Signal, playing: &AtomicBool) -> Result<(), String> {
             .into_iter()
             .filter(is_candidate)
             .collect();
+        if std::mem::take(lost) {
+            tracing::info!("other-app audio detection restored");
+        }
         if !inputs.is_empty() {
             // Listed after the streams, so that every stream's client is already there.
             let clients = conn.clients(signal)?;

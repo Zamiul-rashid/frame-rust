@@ -8,7 +8,11 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
+#[cfg(target_os = "linux")]
+use crate::linux::output::{DeviceSinkBuilder, MixerDeviceSink};
+use rodio::{Decoder, Player, Source};
+#[cfg(not(target_os = "linux"))]
+use rodio::{DeviceSinkBuilder, MixerDeviceSink};
 
 /// Wallpaper Engine `playbackmode` for a `kind=Sound` scene object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

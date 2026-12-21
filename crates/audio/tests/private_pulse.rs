@@ -445,8 +445,22 @@ fn checks() {
     );
     sleep(Duration::from_millis(8000));
 
-    // The server restarts underneath us.
+    // A server that hangs long enough for requests to time out is picked up again.
     let pid = std::env::var(PULSE_PID).unwrap();
+    run("kill", &["-STOP", &pid]);
+    sleep(Duration::from_millis(5000));
+    let while_hung = other.is_other_app_playing();
+    run("kill", &["-CONT", &pid]);
+    assert!(!while_hung);
+    play_elsewhere(TONE, 14);
+    assert!(
+        wait_for(14, || other.is_other_app_playing()),
+        "detection stayed off after a timeout"
+    );
+    println!("hung server: detection came back");
+    assert!(wait_for(16, || !other.is_other_app_playing()));
+
+    // The server restarts underneath us.
     run("kill", &[&pid]);
     sleep(Duration::from_millis(1500));
     assert!(capture.snapshot().is_silent());

@@ -4,6 +4,7 @@
 //! ([`render`]) that draws into an EGL window surface ([`egl`]) created on the wallpaper's
 //! `wl_surface`. This module applies the mpv option set and starts the render thread.
 
+mod ao_watch;
 mod egl;
 mod render;
 mod software;
@@ -159,9 +160,14 @@ where
     // here on error (locals drop in reverse order of declaration) and in `VideoPlayer` through its
     // field order (`render` before `handle`). The Wayland pointers come from the caller's window,
     // which must outlive both (see this function's contract).
-    let render = unsafe {
+    let mut render = unsafe {
         RenderThread::start(lib, handle.as_raw(), wl_display, wl_surface, width, height)
     }?;
+    // A stream asked for without sound has its audio track off on purpose.
+    if !config.stream_mode || config.stream_include_audio {
+        // SAFETY: the watch is owned by `render`, which is dropped before `handle` (see above).
+        render.audio_watch = ao_watch::AoWatch::start(unsafe { handle.borrow() });
+    }
     Ok((handle, render))
 }
 
