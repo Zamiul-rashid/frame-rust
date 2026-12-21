@@ -7,6 +7,8 @@
 # running shell is never replaced.
 #
 #   headless-gnome.sh start NAME [--monitor WxH]... [--no-extension] [--no-helper]
+#                     [--enable UUID]... [--enable-first UUID]...   # also enable installed
+#                                          # extensions, after (or before) frame-rust's
 #   headless-gnome.sh env    NAME        # print VAR=value lines for the isolated session
 #   headless-gnome.sh run    NAME -- CMD...   # run CMD with the isolated bus, display and runtime dir
 #   headless-gnome.sh helper NAME METHOD [ARG...]   # call a test-helper method (gdbus syntax for ARGs)
@@ -123,12 +125,14 @@ cmd_start() {
     need_name "${1:-}"
     paths "$1"
     shift
-    local monitors=() with_ext=1 with_helper=1
+    local monitors=() with_ext=1 with_helper=1 first=() extra=()
     while (($#)); do
         case "$1" in
             --monitor) monitors+=("${2:?--monitor needs WxH}"); shift 2 ;;
             --no-extension) with_ext=0; shift ;;
             --no-helper) with_helper=0; shift ;;
+            --enable) extra+=("\"${2:?--enable needs a UUID}\""); shift 2 ;;
+            --enable-first) first+=("\"${2:?--enable-first needs a UUID}\""); shift 2 ;;
             *) die "unknown option $1" ;;
         esac
     done
@@ -149,7 +153,7 @@ cmd_start() {
     chmod 700 "$RUNTIME"
     mkdir -p "$ENVDIR/home/Desktop"
 
-    local enabled=()
+    local enabled=("${first[@]}")
     if ((with_ext)); then
         ln -s "$EXT_SRC" "$ENVDIR/data/gnome-shell/extensions/$EXT_UUID"
         enabled+=("\"$EXT_UUID\"")
@@ -158,6 +162,7 @@ cmd_start() {
         ln -s "$HELPER_SRC" "$ENVDIR/data/gnome-shell/extensions/$HELPER_UUID"
         enabled+=("\"$HELPER_UUID\"")
     fi
+    enabled+=("${extra[@]}")
     local list
     list="$(IFS=,; echo "${enabled[*]:-}")"
     # Session modes are read only from the system data dirs, hence XDG_DATA_DIRS below.
