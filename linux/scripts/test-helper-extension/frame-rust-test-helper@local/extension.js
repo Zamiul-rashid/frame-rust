@@ -22,6 +22,9 @@ const XML = `<node><interface name="${NAME}">
   <method name="PersistEnabled"><arg type="as" direction="in" name="uuids"/></method>
   <method name="Click"><arg type="i" direction="in" name="x"/><arg type="i" direction="in" name="y"/></method>
   <method name="Move"><arg type="i" direction="in" name="x"/><arg type="i" direction="in" name="y"/></method>
+  <method name="Window"><arg type="s" direction="in" name="title"/><arg type="s" direction="in" name="action"/><arg type="i" direction="in" name="monitor"/></method>
+  <method name="ShowDesktop"/>
+  <method name="Stack"><arg type="s" direction="out" name="json"/></method>
   <method name="Lock"/><method name="Unlock"/><method name="ShowOverview"/><method name="HideOverview"/>
 </interface></node>`;
 const STATE_TYPE = '(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})';
@@ -34,6 +37,8 @@ export default class FrameRustTestHelper extends Extension {
             return;
         }
         global.context.unsafe_mode = true;
+        this._restacked = 0;
+        this._restackedId = global.display.connect('restacked', () => this._restacked++);
         this._dbus = Gio.DBusExportedObject.wrapJSObject(XML, this);
         this._dbus.export(Gio.DBus.session, PATH);
         this._busId = Gio.bus_own_name_on_connection(Gio.DBus.session, NAME,
@@ -41,6 +46,9 @@ export default class FrameRustTestHelper extends Extension {
     }
 
     disable() {
+        if (this._restackedId)
+            global.display.disconnect(this._restackedId);
+        this._restackedId = 0;
         this._dbus?.unexport();
         this._dbus = null;
         if (this._busId)
@@ -73,6 +81,29 @@ export default class FrameRustTestHelper extends Extension {
                 .filter(w => !w.skip_taskbar).map(w => w.get_title()),
             running_apps: Shell.AppSystem.get_default().get_running().length,
             monitors: Main.layoutManager.monitors.map(m => [m.x, m.y, m.width, m.height]),
+        });
+    }
+
+    // Window actors bottom to top (paint order), with Mutter's own stacking order and layer.
+    Stack() {
+        const actors = global.get_window_actors();
+        const sorted = global.display.sort_windows_by_stacking(actors.map(a => a.meta_window));
+        const windows = actors.map(a => {
+            const w = a.meta_window;
+            const r = w.get_frame_rect();
+            return {
+                title: w.get_title(), wm_class: w.get_wm_class(), type: w.get_window_type(),
+                layer: w.get_layer(), stacking: sorted.indexOf(w), monitor: w.get_monitor(),
+                rect: [r.x, r.y, r.width, r.height], skip_taskbar: w.skip_taskbar,
+                minimized: w.minimized, visible: a.visible, focus: w.has_focus(),
+                above: w.is_above(), sticky: w.is_on_all_workspaces(),
+                parent: a.get_parent()?.constructor?.name ?? null,
+            };
+        });
+        return JSON.stringify({
+            windows, restacked: this._restacked,
+            extensions: Main.extensionManager.getUuids().filter(
+                u => Main.extensionManager.lookup(u)?.state === 1),
         });
     }
 
@@ -151,12 +182,59 @@ export default class FrameRustTestHelper extends Extension {
         d.notify_button(t + 2000, Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
     }
 
+    // action: maximize | unmaximize | fullscreen | unfullscreen | minimize | activate | move
+    Window(title, action, monitor) {
+        const w = global.get_window_actors().map(a => a.meta_window)
+            .find(x => x.get_title() === title);
+        if (!w)
+            throw new Error(`no window titled ${title}`);
+        if (action === 'move')
+            w.move_to_monitor(monitor);
+        else if (action === 'activate')
+            w.activate(global.get_current_time());
+        else if (action === 'fullscreen')
+            w.make_fullscreen();
+        else if (action === 'unfullscreen')
+            w.unmake_fullscreen();
+        else if (action === 'minimize')
+            w.minimize();
+        else if (action === 'maximize' || action === 'unmaximize')
+            // Mutter 49 dropped the flags argument.
+            w[action](...(w[action].length ? [Meta.MaximizeFlags.BOTH] : []));
+    }
+
+    // Presses Super+D, bound to "show desktop" as on Ubuntu (memory settings of this shell only).
+    ShowDesktop() {
+        new Gio.Settings({schema_id: 'org.gnome.desktop.wm.keybindings'})
+            .set_strv('show-desktop', ['<Super>d']);
+        const backend = global.stage.context?.get_backend() ?? Clutter.get_default_backend();
+        this._keyboard ??= backend.get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
+            let time = GLib.get_monotonic_time();
+            for (const [key, state] of [[Clutter.KEY_Super_L, Clutter.KeyState.PRESSED],
+                [Clutter.KEY_d, Clutter.KeyState.PRESSED],
+                [Clutter.KEY_d, Clutter.KeyState.RELEASED],
+                [Clutter.KEY_Super_L, Clutter.KeyState.RELEASED]])
+                this._keyboard.notify_keyval(time += 1000, key, state);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // Without a display manager (the private system bus of headless-gnome.sh) there is no
+    // screen shield; pushing the session mode is what locking does to extensions.
     Lock() {
-        Main.screenShield.lock(true);
+        if (Main.screenShield)
+            Main.screenShield.lock(true);
+        else
+            Main.sessionMode.pushMode('unlock-dialog');
     }
 
     Unlock() {
-        Main.screenShield.deactivate(true);
+        if (Main.screenShield)
+            Main.screenShield.deactivate(true);
+        else
+            Main.sessionMode.popMode('unlock-dialog');
     }
 
     ShowOverview() {

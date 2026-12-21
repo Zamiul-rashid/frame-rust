@@ -22,6 +22,11 @@
 # refuses to run if ROOT is a symlink or is not owned by the current user with mode 700, because the
 # extensions and session-mode files in it are executed by the test shell.
 #
+# `DBUS_SYSTEM_BUS_ADDRESS` of the shell, of everything the private session bus activates and of
+# `run` commands is a second private dbus-daemon (`$RUNTIME/system-bus`), never the real system
+# bus: locking the test shell would otherwise write `LockedHint` on the live logind session.
+# That bus has no services; `dbus-mock-system.py` can stand in for logind and UPower on it.
+#
 # Safety: every command that can open a Wayland or session-bus connection must go through `run`
 # (or set WAYLAND_DISPLAY, XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS itself). `stop` only kills the
 # recorded session PID (after checking that its command line names this display) and then the
@@ -110,7 +115,7 @@ in_session() {
     # live compositor: always unset it.
     env -u DISPLAY -u WAYLAND_SOCKET WAYLAND_DISPLAY="$DISPLAY_NAME" XDG_RUNTIME_DIR="$RUNTIME" \
         XDG_CURRENT_DESKTOP=GNOME \
-        DBUS_SESSION_BUS_ADDRESS="$addr" HOME="$ENVDIR/home" XDG_CONFIG_HOME="$ENVDIR/config" \
+        DBUS_SESSION_BUS_ADDRESS="$addr" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUNTIME/system-bus" HOME="$ENVDIR/home" XDG_CONFIG_HOME="$ENVDIR/config" \
         XDG_CACHE_HOME="$ENVDIR/cache" XDG_DATA_HOME="$ENVDIR/userdata" GSETTINGS_BACKEND=memory "$@"
 }
 
@@ -171,7 +176,10 @@ cmd_start() {
         setsid env -i PATH=/usr/bin:/bin HOME="$ENVDIR/home" XDG_CONFIG_HOME="$ENVDIR/config" \
             XDG_DATA_HOME="$ENVDIR/userdata" XDG_DATA_DIRS="$ENVDIR/data:/usr/share" \
             XDG_CACHE_HOME="$ENVDIR/cache" XDG_RUNTIME_DIR="$RUNTIME" GSETTINGS_BACKEND=memory \
-            dbus-run-session -- gnome-shell --headless "${vm[@]}" \
+            DBUS_SYSTEM_BUS_ADDRESS="unix:path=$RUNTIME/system-bus" \
+            dbus-run-session -- sh -c \
+            'dbus-daemon --session --fork --address="$DBUS_SYSTEM_BUS_ADDRESS" && exec gnome-shell "$@"' \
+            gnome-shell --headless "${vm[@]}" \
             --wayland-display="$DISPLAY_NAME" --mode="frame-headless-$NAME" \
             >"$DIR/logs/shell.log" 2>&1 &
         echo $! >"$PIDFILE"
@@ -244,7 +252,7 @@ cmd_stop() {
         for p in $(session_pids); do kill "-$sig" "$p" 2>/dev/null || true; done
         sleep 2
     done
-    rm -f "$PIDFILE" "$RUNTIME/gnome-shell-disable-extensions" "$RUNTIME/$DISPLAY_NAME" "$RUNTIME/$DISPLAY_NAME.lock"
+    rm -f "$PIDFILE" "$RUNTIME/system-bus" "$RUNTIME/gnome-shell-disable-extensions" "$RUNTIME/$DISPLAY_NAME" "$RUNTIME/$DISPLAY_NAME.lock"
     echo "stopped $NAME (remaining processes: $(session_pids | wc -l))"
 }
 

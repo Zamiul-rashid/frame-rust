@@ -11,6 +11,8 @@ It exists so tests can drive and inspect the shell from outside:
 | `SetExtensionEnabled(s uuid, b on)` | enable or disable an extension in the running shell |
 | `PersistEnabled(as uuids)` | write `enabled-extensions` (needed so extensions survive the lock screen) |
 | `Click(i x, i y)`, `Move(i x, i y)` | virtual pointer |
+| `Window(s title, s action, i monitor)` | `maximize`, `unmaximize`, `fullscreen`, `unfullscreen`, `minimize`, `activate` or `move` a client window |
+| `ShowDesktop()` | press Super+D (toggles "show desktop") |
 | `Lock()`, `Unlock()`, `ShowOverview()`, `HideOverview()` | session state |
 
 It sets `global.context.unsafe_mode = true` so `org.gnome.Shell.Eval` works for ad-hoc inspection.
