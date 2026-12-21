@@ -2763,6 +2763,39 @@
     });
   }
 
+  // WebKitGTK titles `window.confirm` "JavaScript - frameui://…", so Linux draws its own.
+  function confirmDelete(message, onConfirm) {
+    if (document.documentElement.dataset.platform !== "linux") {
+      if (window.confirm(message)) onConfirm();
+      return;
+    }
+    const dialog = document.createElement("dialog");
+    dialog.className = "confirm-dialog";
+    const text = document.createElement("p");
+    text.textContent = message;
+    const form = document.createElement("form");
+    form.method = "dialog";
+    for (const [value, label] of [
+      ["cancel", t("yt.cancel", "Cancel")],
+      ["delete", t("ctx.deleteFromDisk", "Delete from Disk")],
+    ]) {
+      const button = document.createElement("button");
+      button.className = value === "delete" ? "win-btn is-danger" : "win-btn";
+      button.value = value;
+      button.textContent = label;
+      form.appendChild(button);
+    }
+    dialog.append(text, form);
+    // Keep Space and Enter on the buttons; the page's shortcuts must not see them.
+    dialog.addEventListener("keydown", (e) => e.stopPropagation());
+    dialog.addEventListener("close", () => {
+      if (dialog.returnValue === "delete") onConfirm();
+      dialog.remove();
+    });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  }
+
   function renderAppRules() {
     const list = document.getElementById("app-rules-list");
     if (!list) return;
@@ -3328,9 +3361,10 @@
       } else if (action === "removeImported") {
         post({ cmd: "removeImported", path: wp.path });
       } else if (action === "deleteFromDisk") {
-        if (window.confirm(t("ctx.confirmDelete", "Permanently delete \"{title}\" from disk?", { title: wp.title }))) {
-          post({ cmd: "deleteDownloadedWallpaper", path: wp.path });
-        }
+        confirmDelete(
+          t("ctx.confirmDelete", "Permanently delete \"{title}\" from disk?", { title: wp.title }),
+          () => post({ cmd: "deleteDownloadedWallpaper", path: wp.path })
+        );
       } else if (action === "togglePlaylist") {
         const pid = btn.dataset.playlistId;
         if (pid) toggleWallpaperInPlaylist(pid, wp);
