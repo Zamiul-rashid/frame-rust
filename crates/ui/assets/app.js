@@ -578,6 +578,7 @@
   }
 
 
+    if (ev.target.closest("#btn-quit-app")) post({ cmd: "quitApp" });
 
   window.__frameReceiveState = function (snapshot) {
     applyPlatform(snapshot.settings && snapshot.settings.platform);

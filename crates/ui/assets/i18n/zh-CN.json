@@ -562,5 +562,10 @@
   "linux.toast.autostartDisabled": "已关闭登录时启动",
   "settings.allowWebRedirects": "允许网页壁纸打开网站",
   "settings.allowWebRedirectsDesc": "关闭更安全。仅当壁纸需要从 https 网站加载时才开启。",
-  "linux.header.importTitle": "添加本地视频、图片、网页、场景或 Live2D (.model3.json) 壁纸"
+  "linux.header.importTitle": "添加本地视频、图片、网页、场景或 Live2D (.model3.json) 壁纸",
+  "settings.quit": "退出 frame-rust",
+  "settings.quitDesc": "停止壁纸并关闭应用",
+  "settings.quitButton": "退出",
+  "notify.stillRunningTitle": "frame-rust 仍在运行",
+  "notify.stillRunningBody": "再次打开 frame-rust 即可显示窗口。要退出，请前往“设置”中的“退出 frame-rust”。"
 }

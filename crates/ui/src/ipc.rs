@@ -33,6 +33,9 @@ pub enum UiRequest {
     },
     /// Re-scan Steam Workshop, WE default presets, and custom directories.
     RefreshLibrary,
+    /// Settings' **Quit** button; a panel without tray icons offers no other way to quit.
+    #[cfg(target_os = "linux")]
+    QuitApp,
     /// Apply and optionally persist a wallpaper selection.
     ApplyWallpaper {
         /// Library path to launch.
