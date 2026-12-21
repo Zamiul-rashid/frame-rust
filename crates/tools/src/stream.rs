@@ -52,6 +52,8 @@ const LIBMPV_MISSING: &str = "Direct YouTube streaming requires libmpv.so.2 (not
 const YTDLP_MISSING: &str = "yt-dlp is not installed. Install it externally (for example: `winget install yt-dlp.yt-dlp`), or set FRAME_YTDLP_PATH.";
 #[cfg(target_os = "linux")]
 const YTDLP_MISSING: &str = "yt-dlp is not installed. Install it with your package manager or pipx (Ubuntu: `sudo apt install yt-dlp`), or set FRAME_YTDLP_PATH.";
+#[cfg(target_os = "linux")]
+const CERTIFICATE_FAILED: &str = "the server's TLS certificate could not be verified; check the system clock, the `ca-certificates` package and any proxy that intercepts HTTPS";
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 64 * 1024;
@@ -65,6 +67,40 @@ const TELEMETRY_INTERVAL: Duration = Duration::from_secs(1);
 /// Backoff delays for transient network/expiry errors (caps retry loop cleanly).
 const RETRY_BACKOFF_SECS: &[u64] = &[2, 5, 15, 30, 60];
 const MAX_CONSECUTIVE_FAILURES: usize = 6;
+/// Least time between two refreshes caused by playback errors (also the debounce across monitors).
+const ERROR_REFRESH_SPACING: Duration = Duration::from_secs(5);
+/// Playback errors further apart than this do not count as consecutive.
+#[cfg(target_os = "linux")]
+const LOAD_FAILURE_WINDOW: Duration = Duration::from_secs(120);
+
+/// Bounded retry schedule for a stream that resolves but does not play.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default)]
+struct LoadRetries {
+    failures: usize,
+    last: Option<Instant>,
+}
+
+#[cfg(target_os = "linux")]
+impl LoadRetries {
+    /// Records a playback failure at `now` and returns how long to wait before resolving again,
+    /// or `None` to give up.
+    fn next_delay(&mut self, now: Instant) -> Option<Duration> {
+        if self
+            .last
+            .is_some_and(|last| now.duration_since(last) > LOAD_FAILURE_WINDOW)
+        {
+            self.failures = 0;
+        }
+        self.last = Some(now);
+        self.failures += 1;
+        if self.failures > MAX_CONSECUTIVE_FAILURES {
+            return None;
+        }
+        next_retry_delay_secs(self.failures)
+            .map(|secs| Duration::from_secs(secs).max(ERROR_REFRESH_SPACING))
+    }
+}
 
 /// Resolved media stream URLs held strictly in memory (never written to disk or logged).
 #[derive(Debug, Clone)]
@@ -303,6 +339,10 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
     let mut loaded_once_on_protocol = false;
     let mut tried_alternate_protocol = false;
     let mut logged_hwdec = false;
+    #[cfg(target_os = "linux")]
+    let mut load_retries = LoadRetries::default();
+    #[cfg(target_os = "linux")]
+    let mut certificate_reported = false;
 
     while !stop.load(Ordering::Acquire) {
         if let Some(secs) = max_seconds
@@ -446,16 +486,53 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
                                 manifest.video_id, resolved.protocol
                             );
                             // Debounce simultaneous errors across multiple monitors.
+                            #[cfg(windows)]
                             if last_refresh_trigger
-                                .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+                                .is_none_or(|t| t.elapsed() >= ERROR_REFRESH_SPACING)
                             {
                                 last_refresh_trigger = Some(Instant::now());
+                                needs_refresh = true;
+                            }
+                            // A new URL can fail within the debounce; dropping that error would
+                            // leave the wallpaper without a picture, so queue it with a delay.
+                            #[cfg(target_os = "linux")]
+                            if !needs_refresh {
+                                let Some(delay) = load_retries.next_delay(Instant::now()) else {
+                                    if let Some(ref mut mon) = other_audio_mon {
+                                        mon.stop();
+                                    }
+                                    let cause =
+                                        if certificate_reported || player.certificate_failed() {
+                                            CERTIFICATE_FAILED
+                                        } else {
+                                            "the stream could not be opened"
+                                        };
+                                    return Err(format!(
+                                        "Stream yt-{} failed after {MAX_CONSECUTIVE_FAILURES} retries: {cause}",
+                                        manifest.video_id
+                                    ));
+                                };
+                                // The other protocol may work where this one does not.
+                                if !loaded_once_on_protocol {
+                                    prefer_hls = !prefer_hls;
+                                }
+                                eprintln!("Retrying in {}s.", delay.as_secs());
+                                next_retry_at = Some(Instant::now() + delay);
                                 needs_refresh = true;
                             }
                         }
                     }
                     _ => {}
                 }
+            }
+
+            #[cfg(target_os = "linux")]
+            if !certificate_reported && player.certificate_failed() {
+                certificate_reported = true;
+                eprintln!(
+                    "Error: stream yt-{}: {CERTIFICATE_FAILED}",
+                    manifest.video_id
+                );
             }
 
             if resolved.is_live
@@ -1085,5 +1162,19 @@ echo '{"url":"https://rr1.googlevideo.com/videoplayback?x=1","is_live":false}'"#
         assert_eq!(next_retry_delay_secs(4), Some(30));
         assert_eq!(next_retry_delay_secs(5), Some(60));
         assert_eq!(next_retry_delay_secs(9), Some(60));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn playback_retries_back_off_and_end() {
+        let mut retries = LoadRetries::default();
+        let start = Instant::now();
+        let delays: Vec<u64> = std::iter::from_fn(|| retries.next_delay(start))
+            .map(|delay| delay.as_secs())
+            .collect();
+        assert_eq!(delays, [5, 5, 15, 30, 60, 60]);
+        // A long quiet stretch starts the count again.
+        let later = start + LOAD_FAILURE_WINDOW + Duration::from_secs(1);
+        assert_eq!(retries.next_delay(later), Some(Duration::from_secs(5)));
     }
 }
