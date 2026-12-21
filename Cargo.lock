@@ -711,7 +711,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -969,9 +969,11 @@ dependencies = [
 name = "frame-audio"
 version = "2.4.0"
 dependencies = [
+ "libloading 0.9.1",
  "rodio",
  "tracing",
  "windows 0.101.0",
+ "zbus",
 ]
 
 [[package]]
@@ -1006,6 +1008,7 @@ dependencies = [
  "frame-pkg",
  "frame-scene",
  "frame-script",
+ "frame-video",
  "image",
  "mocari",
  "naga",
@@ -1058,16 +1061,20 @@ version = "2.4.0"
 dependencies = [
  "frame-desktop-host",
  "frame-scene",
+ "gtk",
  "image",
  "raw-window-handle",
+ "rustix",
  "serde",
  "serde_json",
  "sevenz-rust2",
  "tracing",
  "tracing-subscriber",
+ "webkit2gtk",
  "windows 0.101.0",
  "winresource",
  "wry",
+ "zbus",
  "zip",
 ]
 
@@ -1086,6 +1093,8 @@ name = "frame-web"
 version = "2.4.0"
 dependencies = [
  "frame-scene",
+ "gtk",
+ "libloading 0.9.1",
  "raw-window-handle",
  "serde_json",
  "tracing",
