@@ -12,7 +12,8 @@ pub mod catalog;
 #[cfg(windows)]
 pub mod hotkeys;
 pub mod i18n;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(target_os = "linux", path = "linux/instance.rs")]
 pub mod instance;
 #[cfg(windows)]
 pub mod ipc;
@@ -23,7 +24,8 @@ pub mod sources;
 #[cfg(windows)]
 pub mod supervisor;
 pub mod updater;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(target_os = "linux", path = "linux/window.rs")]
 pub mod window;
 pub mod workshop;
 pub mod youtube;
