@@ -28,6 +28,11 @@ use crate::{has_flag, install_ctrlc_flag, parse_opt_u64_flag, parse_str_flag, pa
 
 /// `frame-tools run-web <web-dir-or-html> [options]`
 pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
+    // SAFETY: a worker runs one command and has started no thread yet.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        frame_web::isolate_audio_streams();
+    }
     let input = args
         .first()
         .filter(|a| !a.starts_with("--"))
@@ -198,6 +203,11 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
 /// Live WebView2 smoke test on `Synthetic24h2Host` verifying `https://frame.localhost/`,
 /// preload shim injection, `domReady` IPC, audio/media/property dispatch, and clean teardown.
 pub fn cmd_test_web_shim(args: &[String]) -> Result<(), String> {
+    // SAFETY: a worker runs one command and has started no thread yet.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        frame_web::isolate_audio_streams();
+    }
     let seconds = parse_u64_flag(args, "--seconds", 3);
     #[cfg(windows)]
     let tmp = std::env::temp_dir().join("frame_rust_web_shim_smoke");

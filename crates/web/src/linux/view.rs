@@ -21,7 +21,7 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 use super::context::seed_view;
 use super::server::AssetServer;
 use super::store::{self, Store};
-use super::{init_gtk, layer, pump_events_for};
+use super::{init_gtk, layer, pump_events_for, require_isolated_audio};
 use crate::error::{Result, WebError};
 use crate::host::{WebIpcMessage, WebWallpaperConfig};
 use crate::shim::{
@@ -385,6 +385,7 @@ impl WebWallpaperView {
         if !entry_disk.is_file() {
             return Err(WebError::EntryNotFound(entry_disk));
         }
+        require_isolated_audio()?;
         init_gtk()?;
 
         let user_props = config

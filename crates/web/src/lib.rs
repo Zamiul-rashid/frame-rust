@@ -18,7 +18,7 @@ pub use host::LinuxMonitorTarget;
 #[cfg(any(windows, target_os = "linux"))]
 pub use host::{WebIpcMessage, WebWallpaperConfig, WebWallpaperView, resolve_web_wallpaper_input};
 #[cfg(target_os = "linux")]
-pub use linux::pump_events_for;
+pub use linux::{isolate_audio_streams, pump_events_for};
 #[cfg(windows)]
 pub use media_host::MEDIA_PROTOCOL_SCHEME;
 #[cfg(any(windows, target_os = "linux"))]

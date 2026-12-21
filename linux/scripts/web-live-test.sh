@@ -68,6 +68,7 @@ cd "$REPO"
 BIN="$(cargo test --locked -p frame-web --lib --no-run 2>&1 | sed -n 's/.*Executable.*(\(.*\))$/\1/p')"
 "$SCRIPTS/headless-gnome.sh" start "$NAME" >/dev/null
 "$SCRIPTS/headless-gnome.sh" run "$NAME" -- env \
+    PULSE_PROP=state.restore-props=false \
     FRAME_WEB_TEST_VIDEO="$VIDEO" FRAME_WEB_TEST_DIR="$WORK/wallpapers" \
     FRAME_WEB_TEST_HTTPS="https://127.0.0.1:$(cat "$WORK/port")/remote.html" \
     "$REPO/${BIN#"$REPO/"}" --ignored --nocapture web_view_against_a_live_compositor
