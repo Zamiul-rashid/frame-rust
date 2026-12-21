@@ -95,6 +95,23 @@ pub enum MpvEventKind {
     },
 }
 
+/// `struct mpv_event_log_message` layout from `include/mpv/client.h`.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct MpvEventLogMessage {
+    prefix: *const c_char,
+    level: *const c_char,
+    text: *const c_char,
+    log_level: c_int,
+}
+
+/// Returns `true` for FFmpeg's TLS messages about a certificate that failed verification.
+#[cfg(target_os = "linux")]
+fn is_certificate_failure(prefix: &str, text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    prefix.starts_with("ffmpeg") && text.starts_with("tls:") && text.contains("certificate")
+}
+
 /// `struct mpv_event` layout from `include/mpv/client.h`.
 #[repr(C)]
 #[derive(Debug)]
@@ -126,6 +143,8 @@ type FnGetProperty =
 type FnCommand = unsafe extern "C" fn(*mut RawMpvHandle, *const *const c_char) -> c_int;
 type FnWaitEvent = unsafe extern "C" fn(*mut RawMpvHandle, c_double) -> *const MpvEvent;
 type FnErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
+#[cfg(target_os = "linux")]
+type FnRequestLogMessages = unsafe extern "C" fn(*mut RawMpvHandle, *const c_char) -> c_int;
 type FnFree = unsafe extern "C" fn(*mut c_void);
 
 /// Opaque `mpv_render_context` C struct (`include/mpv/render.h`).
@@ -259,6 +278,8 @@ pub struct MpvLibrary {
     fn_wait_event: FnWaitEvent,
     fn_error_string: FnErrorString,
     fn_free: FnFree,
+    #[cfg(target_os = "linux")]
+    fn_request_log_messages: FnRequestLogMessages,
     /// Render API entry points; `None` when this `libmpv` build does not export all of them.
     #[cfg(target_os = "linux")]
     render_api: Option<RenderApi>,
@@ -382,6 +403,9 @@ impl MpvLibrary {
             let fn_free: FnFree = load_sym(&lib, b"mpv_free\0")?;
 
             #[cfg(target_os = "linux")]
+            let fn_request_log_messages: FnRequestLogMessages =
+                load_sym(&lib, b"mpv_request_log_messages\0")?;
+            #[cfg(target_os = "linux")]
             let render_api = load_render_api(&lib);
 
             tracing::info!(
@@ -408,6 +432,8 @@ impl MpvLibrary {
                 fn_wait_event,
                 fn_error_string,
                 fn_free,
+                #[cfg(target_os = "linux")]
+                fn_request_log_messages,
                 #[cfg(target_os = "linux")]
                 render_api,
             })
@@ -436,6 +462,8 @@ impl MpvLibrary {
         Ok(MpvHandle {
             raw,
             lib: Arc::clone(self),
+            #[cfg(target_os = "linux")]
+            certificate_failed: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -496,6 +524,9 @@ unsafe fn load_sym<T: Copy>(lib: &Library, symbol_nul: &'static [u8]) -> Result<
 pub struct MpvHandle {
     raw: *mut RawMpvHandle,
     lib: Arc<MpvLibrary>,
+    /// Set while draining events once a TLS certificate was refused.
+    #[cfg(target_os = "linux")]
+    certificate_failed: std::sync::atomic::AtomicBool,
 }
 
 impl MpvHandle {
@@ -503,6 +534,22 @@ impl MpvHandle {
     #[cfg(target_os = "linux")]
     pub(crate) const fn as_raw(&self) -> *mut RawMpvHandle {
         self.raw
+    }
+
+    /// Asks mpv to queue log messages of at least `level` as events.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn request_log_messages(&self, level: &str) -> Result<()> {
+        let c_level = to_cstring(level)?;
+        // SAFETY: `self.raw` is a live handle and `c_level` outlives the synchronous call.
+        let code = unsafe { (self.lib.fn_request_log_messages)(self.raw, c_level.as_ptr()) };
+        self.check("mpv_request_log_messages", code)
+    }
+
+    /// Returns `true` once a drained log message reported a refused TLS certificate.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn certificate_failed(&self) -> bool {
+        self.certificate_failed
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Calls `mpv_initialize` after all pre-init options (like `wid`, `vo`, `hwdec`) are set.
@@ -700,6 +747,24 @@ impl MpvHandle {
                         reason: end.reason,
                         error: end.error,
                     });
+                }
+                #[cfg(target_os = "linux")]
+                MPV_EVENT_LOG_MESSAGE if !data.is_null() => {
+                    // SAFETY: For this event `data` points to an `mpv_event_log_message` whose
+                    // strings are NUL-terminated and live until the next `mpv_wait_event` call.
+                    let failed = unsafe {
+                        let message = &*data.cast::<MpvEventLogMessage>();
+                        !message.prefix.is_null()
+                            && !message.text.is_null()
+                            && is_certificate_failure(
+                                &CStr::from_ptr(message.prefix).to_string_lossy(),
+                                &CStr::from_ptr(message.text).to_string_lossy(),
+                            )
+                    };
+                    if failed {
+                        self.certificate_failed
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 _ => {}
             }

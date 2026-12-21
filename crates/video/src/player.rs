@@ -234,6 +234,17 @@ impl VideoPlayer {
         }
     }
 
+    /// Returns `true` once a stream connection was refused because its TLS certificate could not
+    /// be verified. Updated while events are drained.
+    ///
+    /// libmpv routes FFmpeg's messages to only one of the cores in a process, so with several
+    /// players only one of them reports this.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn certificate_failed(&self) -> bool {
+        self.handle.certificate_failed()
+    }
+
     /// Resizes the drawing surface to `width` x `height` physical pixels.
     ///
     /// No-op on Windows (mpv follows its window); on Linux the render thread resizes the

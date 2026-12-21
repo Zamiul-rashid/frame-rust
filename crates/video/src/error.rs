@@ -9,6 +9,10 @@ pub enum VideoError {
     /// Native video playback is unavailable on this platform.
     #[cfg(not(windows))]
     UnsupportedPlatform,
+    /// No system CA certificate bundle was found, so a stream's TLS certificates cannot be
+    /// verified.
+    #[cfg(not(windows))]
+    NoCaBundle,
     /// No `libmpv-2.dll` / `mpv-2.dll` binary could be loaded from any candidate path.
     LibraryNotFound {
         /// Ordered list of locations checked.
@@ -58,6 +62,11 @@ impl fmt::Display for VideoError {
             Self::UnsupportedPlatform => {
                 f.write_str("native video playback is unsupported on this platform")
             }
+            #[cfg(not(windows))]
+            Self::NoCaBundle => f.write_str(
+                "no CA certificate bundle was found, so stream certificates cannot be verified; \
+                 install your distribution's `ca-certificates` package",
+            ),
             #[cfg(windows)]
             Self::LibraryNotFound {
                 searched,
