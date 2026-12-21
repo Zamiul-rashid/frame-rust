@@ -95,6 +95,8 @@ fn main() -> ExitCode {
         "probe-libmpv" => stream::cmd_probe_libmpv(&args[1..]),
         #[cfg(windows)]
         "bench-video" => cmd_bench_video(&args[1..]),
+        #[cfg(target_os = "linux")]
+        "bench-video" => linux::cmd_bench_video(&args[1..]),
         "pkg-extract" => phase4a::cmd_pkg_extract(&args[1..]),
         "tex-to-png" => phase4a::cmd_tex_to_png(&args[1..]),
         "scene-dump" => phase4a::cmd_scene_dump(&args[1..]),

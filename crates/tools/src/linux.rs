@@ -84,6 +84,92 @@ pub(crate) fn cmd_probe_desktop() -> Result<(), String> {
     Ok(())
 }
 
+/// `frame-tools bench-video <path> [--seconds N] [--monitor NAME]`: plays the file on a real
+/// wallpaper window with hardware and with software decoding and prints libmpv statistics.
+pub(crate) fn cmd_bench_video(args: &[String]) -> Result<(), String> {
+    let input = args
+        .first()
+        .filter(|a| !a.starts_with("--"))
+        .ok_or_else(|| "missing <video-or-project-dir> argument for `bench-video`".to_string())?;
+    let flag_args = &args[1..];
+    let (media_path, _) = resolve_video_input(input)?;
+    if !media_path.exists() {
+        return Err(format!(
+            "video media file not found: `{}`",
+            media_path.display()
+        ));
+    }
+    let seconds = parse_u64_flag(flag_args, "--seconds", 3);
+    let target = parse_str_flag(flag_args, "--monitor");
+    let lib = MpvLibrary::load(parse_str_flag(flag_args, "--mpv-dll").map(Path::new))
+        .map_err(|e| e.to_string())?;
+    println!(
+        "libmpv {}.{} from `{}`, media: `{}`, {seconds}s per case",
+        lib.api_version().0,
+        lib.api_version().1,
+        lib.loaded_path().display(),
+        media_path.display()
+    );
+    for (label, backend) in [
+        (
+            "A: libmpv/EGL, hwdec=auto-safe",
+            MpvRenderBackend::default(),
+        ),
+        (
+            "B: libmpv/EGL, hwdec=no",
+            MpvRenderBackend::SoftwareFallback,
+        ),
+    ] {
+        println!("[{label}]");
+        let mut host = DesktopHost::new(DesktopHostConfig {
+            pause_policy: PausePolicy::disabled(),
+            enable_raw_mouse_input: false,
+            target_monitor: target.map(str::to_string),
+            ..DesktopHostConfig::default()
+        })
+        .map_err(|e| host_error(&e, target))?;
+        let win = host
+            .windows()
+            .first()
+            .ok_or_else(|| "no monitor window".to_string())?;
+        let player = VideoPlayer::attach_to_window(
+            &lib,
+            win,
+            win.monitor().bounds.width(),
+            win.monitor().bounds.height(),
+            VideoPlayerConfig {
+                backend,
+                muted: true,
+                ..VideoPlayerConfig::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        player.load_file(&media_path).map_err(|e| e.to_string())?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(seconds) {
+            let _ = player.drain_events();
+            let events = host.poll_events(false).map_err(|e| e.to_string())?;
+            if events.quit_requested {
+                break;
+            }
+            host.wait_for_events(100);
+        }
+        let st = player.query_stats();
+        println!(
+            "  vo={:?} hwdec={:?} size={:?}x{:?} fps={:?} dropped={:?}",
+            st.active_vo,
+            st.active_hwdec,
+            st.video_width,
+            st.video_height,
+            st.estimated_fps,
+            st.dropped_frames
+        );
+        drop(player);
+        drop(host);
+    }
+    Ok(())
+}
+
 /// The ready event is sent after this long even without a frame, so a slow source cannot keep the
 /// previous wallpaper worker alive until the UI's own deadline.
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(8);
