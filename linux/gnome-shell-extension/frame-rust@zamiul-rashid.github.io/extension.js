@@ -15,10 +15,16 @@
 // state's format must raise `StateVersion`, and `StateChanged` goes only to workers that have
 // called `GetState` (which they do after checking the version).
 //
-// Two adoption paths:
-//  * `Meta.Window.set_type` exists (GNOME 50 verified): make the window a DESKTOP-type window.
-//  * Otherwise (GNOME 46): reparent the window actor into the shell background group, fake
-//    `skip_taskbar` and filter the window's app out of `Shell.AppSystem.get_running`.
+// Adoption reparents the window actor into a group of our own inside the shell background group,
+// on top of the stock background (Mutter restacks window actors inside their parent, which would
+// put a direct child of the background group under the stock background). It is then painted
+// below every window, whatever Mutter's stacking order says, so a
+// desktop icons extension (whose window is DESKTOP-type and keeps itself at the bottom of the
+// stack) stays above the wallpaper without the two restacking against each other. In addition:
+//  * `Meta.Window.set_type` exists (GNOME 50 verified): make the window a DESKTOP-type window,
+//    which also lets it cover the whole monitor.
+//  * Otherwise (GNOME 46): fake `skip_taskbar` and filter the window's app out of
+//    `Shell.AppSystem.get_running`.
 //
 // Written from the GNOME Shell / Mutter / Clutter API documentation. No subprocesses, no
 // unsafe mode, no eval.
@@ -107,11 +113,11 @@ export default class FrameRustWallpaper extends Extension {
         this._useDesktopType = typeof Meta.Window.prototype.set_type === 'function';
         this._injections = new InjectionManager();
         this._watched = new Map();   // Meta.Window -> {ids: number[], adopted: object|null}
+        this._holder = null;         // group of the wallpaper actors, inside the background group
         this._workers = new Map();    // unique bus name -> {pid, watchId}
         this._cursorHandler = null;   // [tracker, id] while at least one worker is registered
         this._prevFocus = null;
         this._prevFocusId = 0;
-        this._lowerSource = 0;
         this._focusSource = 0;
         this._cursorTimer = 0;
         this._cursorLast = 0;
@@ -132,8 +138,6 @@ export default class FrameRustWallpaper extends Extension {
         this._connect(global.display, 'notify::focus-window', () => this._onFocusChanged());
         this._connect(Main.layoutManager, 'monitors-changed', () => this._onMonitorsChanged());
         this._connect(global.display, 'window-created', () => this._scheduleState());
-        if (this._useDesktopType)
-            this._connect(global.display, 'restacked', () => this._scheduleLower());
         // Windows that exist already (extension enabled after the worker started, or re-enabled
         // after the lock screen).
         for (const actor of global.get_window_actors())
@@ -148,6 +152,8 @@ export default class FrameRustWallpaper extends Extension {
                 this._release(entry.adopted);
         }
         this._watched.clear();
+        this._holder?.destroy();
+        this._holder = null;
 
         for (const [obj, id] of this._handlers)
             this._safeDisconnect(obj, id);
@@ -159,7 +165,7 @@ export default class FrameRustWallpaper extends Extension {
         for (const [, worker] of this._workers)
             Gio.bus_unwatch_name(worker.watchId);
         this._workers.clear();
-        for (const key of ['_lowerSource', '_focusSource', '_cursorTimer']) {
+        for (const key of ['_focusSource', '_cursorTimer']) {
             if (this[key])
                 GLib.source_remove(this[key]);
             this[key] = 0;
@@ -630,16 +636,12 @@ export default class FrameRustWallpaper extends Extension {
         }
         w.stick();
         this._place(st);
-        if (!st.desktopType) {
-            const group = Main.layoutManager._backgroundGroup;
-            if (group && st.origParent) {
-                st.origParent.remove_child(actor);
-                group.add_child(actor);
-            } else {
-                console.warn('frame-rust: background group unavailable, window stays a normal window');
-            }
+        const holder = this._wallpaperGroup();
+        if (holder && st.origParent) {
+            st.origParent.remove_child(actor);
+            holder.add_child(actor);
         } else {
-            this._lowerIfNeeded(st);
+            console.warn('frame-rust: background group unavailable, wallpaper stays in the window stack');
         }
         st.ids.push(w.connect('size-changed', () => this._place(st)));
         st.ids.push(w.connect('position-changed', () => this._place(st)));
@@ -648,6 +650,17 @@ export default class FrameRustWallpaper extends Extension {
         if (w.has_focus())
             this._scheduleFocusRestore();
         return st;
+    }
+
+    // The group the wallpaper actors live in, above the stock background actors, which the shell
+    // adds at the bottom of the background group. `null` if the shell has no background group.
+    _wallpaperGroup() {
+        const background = Main.layoutManager._backgroundGroup;
+        if (!this._holder && background) {
+            this._holder = new Meta.BackgroundGroup();
+            background.add_child(this._holder);
+        }
+        return this._holder;
     }
 
     _place(st) {
@@ -671,18 +684,16 @@ export default class FrameRustWallpaper extends Extension {
         this._dropAdoptedSignals(st);
         const {w, actor} = st;
         try {
-            if (st.desktopType) {
-                w.unstick();
-                w.set_type(Meta.WindowType.NORMAL);
-            } else {
-                delete w.skip_taskbar;
-                w.unstick();
-                const parent = actor.get_parent();
-                if (st.origParent && parent && parent !== st.origParent) {
-                    parent.remove_child(actor);
-                    st.origParent.add_child(actor);
-                }
+            const parent = actor.get_parent();
+            if (st.origParent && parent && parent !== st.origParent) {
+                parent.remove_child(actor);
+                st.origParent.add_child(actor);
             }
+            w.unstick();
+            if (st.desktopType)
+                w.set_type(Meta.WindowType.NORMAL);
+            else
+                delete w.skip_taskbar;
         } catch (e) {
             console.warn(`frame-rust: releasing window failed: ${e.message}`);
         }
@@ -699,37 +710,6 @@ export default class FrameRustWallpaper extends Extension {
 
     _isAdopted(w) {
         return this._watched.get(w)?.adopted != null;
-    }
-
-    // ---------------------------------------------------------------- stacking (DESKTOP path only)
-
-    _scheduleLower() {
-        if (this._lowerSource)
-            return;
-        this._lowerSource = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-            this._lowerSource = 0;
-            for (const st of this._adoptedDesktopStates())
-                this._lowerIfNeeded(st);
-            return GLib.SOURCE_REMOVE;
-        });
-    }
-
-    _adoptedDesktopStates() {
-        return this._adoptedStates().filter(st => st.desktopType);
-    }
-
-    // Keep our window below other (foreign) desktop-type windows, e.g. a desktop icons extension.
-    // Only foreign windows are compared: our own wallpaper windows share the layer, and counting
-    // them would make every `lower()` retrigger `restacked` for the others forever.
-    _lowerIfNeeded(st) {
-        const foreign = global.get_window_actors()
-            .map(a => a.meta_window)
-            .filter(x => x.get_window_type() === Meta.WindowType.DESKTOP && !isWallpaperWindow(x));
-        if (foreign.length === 0)
-            return;
-        const sorted = global.display.sort_windows_by_stacking([st.w, ...foreign]);
-        if (sorted[0] !== st.w)
-            st.w.lower();
     }
 
     // ---------------------------------------------------------------- focus

@@ -24,6 +24,9 @@ const XML = `<node><interface name="${NAME}">
   <method name="Move"><arg type="i" direction="in" name="x"/><arg type="i" direction="in" name="y"/></method>
   <method name="Window"><arg type="s" direction="in" name="title"/><arg type="s" direction="in" name="action"/><arg type="i" direction="in" name="monitor"/></method>
   <method name="ShowDesktop"/>
+  <method name="Drag"><arg type="i" direction="in" name="x1"/><arg type="i" direction="in" name="y1"/><arg type="i" direction="in" name="x2"/><arg type="i" direction="in" name="y2"/></method>
+  <method name="RightClick"><arg type="i" direction="in" name="x"/><arg type="i" direction="in" name="y"/></method>
+  <method name="Workspace"><arg type="i" direction="in" name="index"/></method>
   <method name="Stack"><arg type="s" direction="out" name="json"/></method>
   <method name="Lock"/><method name="Unlock"/><method name="ShowOverview"/><method name="HideOverview"/>
 </interface></node>`;
@@ -86,8 +89,15 @@ export default class FrameRustTestHelper extends Extension {
 
     // Window actors bottom to top (paint order), with Mutter's own stacking order and layer.
     Stack() {
-        const actors = global.get_window_actors();
-        const sorted = global.display.sort_windows_by_stacking(actors.map(a => a.meta_window));
+        // Desktop-icons extensions hide their windows from `get_window_actors()`, so the
+        // actors are taken from the window group itself, and every window from the display.
+        // Children of a group inside it (the background group, where the wallpaper is moved)
+        // are painted at that group's place.
+        const windowActors = a => a.meta_window ? [a] : a.get_children().flatMap(windowActors);
+        const actors = windowActors(global.window_group);
+        const all = global.display.list_all_windows();
+        const sorted = global.display.sort_windows_by_stacking(all);
+        const listed = global.get_window_actors();
         const windows = actors.map(a => {
             const w = a.meta_window;
             const r = w.get_frame_rect();
@@ -98,10 +108,17 @@ export default class FrameRustTestHelper extends Extension {
                 minimized: w.minimized, visible: a.visible, focus: w.has_focus(),
                 above: w.is_above(), sticky: w.is_on_all_workspaces(),
                 parent: a.get_parent()?.constructor?.name ?? null,
+                listed: listed.includes(a),
             };
         });
+        // The background group, bottom to top: stock backgrounds and wallpaper actors.
+        const flat = a => a.meta_window || !a.get_n_children() ? [a] : a.get_children().flatMap(flat);
+        const background = flat(Main.layoutManager._backgroundGroup).map(a =>
+            `${a.meta_window?.get_title() ?? a.constructor.name}@${a.x},${a.y} ${a.width}x${a.height}` +
+            ` visible=${a.visible} opacity=${a.opacity}`);
         return JSON.stringify({
-            windows, restacked: this._restacked,
+            windows, background, restacked: this._restacked,
+            stacking: sorted.map(w => w.get_title()),
             extensions: Main.extensionManager.getUuids().filter(
                 u => Main.extensionManager.lookup(u)?.state === 1),
         });
@@ -180,6 +197,38 @@ export default class FrameRustTestHelper extends Extension {
         d.notify_absolute_motion(t, x, y);
         d.notify_button(t + 1000, Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
         d.notify_button(t + 2000, Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+    }
+
+    // Left button down at the first point, moves in steps, up at the second.
+    Drag(x1, y1, x2, y2) {
+        const d = this._device();
+        let step = 0;
+        d.notify_absolute_motion(GLib.get_monotonic_time(), x1, y1);
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+            const t = GLib.get_monotonic_time();
+            if (step === 0)
+                d.notify_button(t, Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+            else if (step <= 20)
+                d.notify_absolute_motion(t, x1 + (x2 - x1) * step / 20, y1 + (y2 - y1) * step / 20);
+            else
+                d.notify_button(t, Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+            return step++ > 20 ? GLib.SOURCE_REMOVE : GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    RightClick(x, y) {
+        const d = this._device();
+        const t = GLib.get_monotonic_time();
+        d.notify_absolute_motion(t, x, y);
+        d.notify_button(t + 1000, Clutter.BUTTON_SECONDARY, Clutter.ButtonState.PRESSED);
+        d.notify_button(t + 2000, Clutter.BUTTON_SECONDARY, Clutter.ButtonState.RELEASED);
+    }
+
+    Workspace(index) {
+        const manager = global.workspace_manager;
+        while (manager.n_workspaces <= index)
+            manager.append_new_workspace(false, global.get_current_time());
+        manager.get_workspace_by_index(index).activate(global.get_current_time());
     }
 
     // action: maximize | unmaximize | fullscreen | unfullscreen | minimize | activate | move

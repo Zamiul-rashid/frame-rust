@@ -92,6 +92,8 @@ except GLib.Error:
 helper("PersistEnabled", GLib.Variant("(as)", ([
     "frame-rust@zamiul-rashid.github.io", "frame-rust-test-helper@local"],)))
 call("Register")
+# `StateChanged` goes only to workers that have asked for the state.
+call("GetState")
 clients = [subprocess.Popen([sys.executable, __file__, "--window", app_id, title])
            for app_id, title in (("local.FrameRust.Client", "client"),
                                  ("io.github.frame_rust.Manager", "manager"))]

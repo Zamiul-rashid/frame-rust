@@ -170,30 +170,32 @@ Log out and in to unload it from a running session.
 ## Known limits
 
 - The wallpaper is **hidden in the Activities overview**, which shows the default GNOME background.
-- The GNOME **desktop right-click menu is lost**, because the wallpaper window sits where the
-  background normally receives clicks.
-- **GNOME 46:** `Meta.Window.set_type` does not exist, so the extension moves the window actor
-  into the shell's background group, fakes `skip_taskbar` and filters the app list. The wallpaper
-  is still hidden from Alt-Tab, the overview and the dash (verified in the headless 46 shell), but
-  the window is constrained to the work area: it is 1920x1048 on a 1080p monitor and a 32 px strip
-  of the default background stays visible at the bottom. It depends on shell internals
-  (`Main.layoutManager._backgroundGroup`) that may change.
+- The GNOME **desktop right-click menu is lost** where nothing else covers the desktop, because
+  the wallpaper sits where the background normally receives clicks. With Ubuntu's desktop icons
+  enabled, its menu is there as usual.
+- The extension moves the wallpaper's actor into the shell's background group, above the stock
+  background, so everything else (desktop icons, dock, windows) is painted above it. This relies
+  on a shell internal (`Main.layoutManager._backgroundGroup`) that may change.
+- **GNOME 46:** `Meta.Window.set_type` does not exist, so the extension fakes `skip_taskbar` and
+  filters the app list instead. The wallpaper is still hidden from Alt-Tab, the overview and the
+  dash (verified in the headless 46 shell), but the window is constrained to the work area: it is
+  1920x1048 on a 1080p monitor and a 32 px strip of the default background stays visible at the
+  bottom.
 - **Monitor hotplug can stall the wallpaper for up to 5 s.** When a monitor is added, the worker
   creates its window and waits for the first configure before drawing anything again; the wait is
   capped at 5 seconds, and the wallpaper on the other monitors does not update during it.
-- **`lower()` and other desktop extensions.** On GNOME 50 the extension keeps its windows at the
-  bottom of the DESKTOP layer by calling `lower()` whenever the stacking order changes and a
-  *foreign* desktop-type window (for example a desktop-icons extension) is below it. If another
-  extension does the opposite (keeps its own window at the very bottom), the two could fight over
-  the order. This is untested against the real Ubuntu desktop-icons extension.
 - **`Register()` is spoofing protection, not a security boundary.** Any process of the same user
   can register itself and then have a window with the right app id and title adopted. The check
   stops an *unrelated* program from reusing the app id and title, nothing more. **Flatpak and other
   sandboxed workers are not supported** (the process ID the bus reports differs from the one the
   shell sees).
-- **Desktop icons and the dock:** the ordering against Ubuntu's desktop icons (DING) and the
-  Ubuntu Dock is verified only with a stand-in window, not with the real extensions. Report any
-  icons that end up behind the wallpaper.
+- **Desktop icons and other Ubuntu extensions:** verified in a headless GNOME 50 shell with two
+  monitors, with the real desktop icons (`ding`), `ubuntu-dock`, `tiling-assistant` and
+  `ubuntu-appindicators`. The icons stay above the wallpaper whichever of the two extensions or
+  the worker comes first, across desktop icons restarts, worker hand-off, monitor, scale and
+  workspace changes, the overview, Show Desktop and new files on the desktop; they can be
+  clicked, dragged and right-clicked, and focusing them does not pause the wallpaper. Not
+  verified on real hardware or on GNOME 46 with desktop icons.
 - GNOME 47–49 are untested. NVIDIA and real KMS (non-virtual) outputs are untested.
 - While rendering, the worker wakes about 125 times per second (it waits for Wayland events in 8 ms slices so it never competes with the Vulkan presenter for the socket); 20 times while every monitor is paused.
 - Span (one wallpaper stretched over all monitors) is not implemented.
