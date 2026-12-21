@@ -18,7 +18,7 @@ Without the extension the worker refuses to start (it would otherwise show up as
   untested. X11 sessions are out of scope.
 - A Vulkan-capable GPU and driver (`vulkaninfo --summary` lists a device).
 - The `gnome-extensions` tool (package `gnome-shell`, normally preinstalled).
-- To build from source: see `AGENTS.md` section 8 (`libwayland-dev` is needed for the Wayland client).
+- To build from source: see [Build prerequisites](MANUAL_TESTS.md#build-prerequisites) (`libwayland-dev` is needed for the Wayland client).
 
 ## Install the extension
 
