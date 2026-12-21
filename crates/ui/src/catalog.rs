@@ -37,10 +37,21 @@ pub struct CatalogItem {
 /// Returns the local directory where 1-click Free Catalog wallpapers are installed
 /// (`%LOCALAPPDATA%\frame-rust\catalog`).
 #[must_use]
+#[cfg(windows)]
 pub fn catalog_install_root() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
+    base.join("frame-rust").join("catalog")
+}
+
+/// Returns the local directory where 1-click Free Catalog wallpapers are installed
+///
+/// Linux sibling: the XDG base directory.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn catalog_install_root() -> PathBuf {
+    let base = frame_scene::linux_paths::data_home().unwrap_or_else(std::env::temp_dir);
     base.join("frame-rust").join("catalog")
 }
 
