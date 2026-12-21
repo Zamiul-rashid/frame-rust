@@ -118,6 +118,15 @@ impl Drop for OwnedNamedEvent {
     }
 }
 
+/// What a displaced worker was showing, to restore it if its replacement fails.
+#[cfg(target_os = "linux")]
+struct Displaced {
+    slot_key: String,
+    wallpaper_path: PathBuf,
+    title: String,
+    telemetry: SharedTelemetry,
+}
+
 struct RetiringWorker {
     child: Child,
     monitor_key: String,
@@ -187,6 +196,9 @@ pub struct WallpaperSupervisor {
     next_event_seq: u64,
     paused: bool,
     last_error: Option<String>,
+    /// Displaced workers by PID.
+    #[cfg(target_os = "linux")]
+    displaced: BTreeMap<u32, Displaced>,
 }
 
 impl WallpaperSupervisor {
@@ -204,6 +216,8 @@ impl WallpaperSupervisor {
             next_event_seq: 1,
             paused: false,
             last_error: None,
+            #[cfg(target_os = "linux")]
+            displaced: BTreeMap::new(),
         }
     }
 
@@ -238,6 +252,9 @@ impl WallpaperSupervisor {
 
         self.paused = false;
         self.last_error = None;
+
+        #[cfg(target_os = "linux")]
+        self.remember_displaced(&key);
 
         // Collect previously active children so they stay visible on the desktop while the
         // new worker initializes, then retire cleanly the instant frame 1 signals readiness.
@@ -466,8 +483,84 @@ impl WallpaperSupervisor {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        self.restore_displaced();
         self.poll_retiring();
         changed
+    }
+
+    /// Records the workers that applying to `key` is about to displace.
+    #[cfg(target_os = "linux")]
+    fn remember_displaced(&mut self, key: &str) {
+        let retiring: BTreeSet<u32> = self.retiring.iter().map(|r| r.child.id()).collect();
+        self.displaced.retain(|pid, _| retiring.contains(pid));
+        for (slot_key, slot) in &self.workers {
+            if (key == "default" || slot_key == "default" || slot_key == key)
+                && let Some(child) = &slot.child
+            {
+                self.displaced.insert(
+                    child.id(),
+                    Displaced {
+                        slot_key: slot_key.clone(),
+                        wallpaper_path: slot.wallpaper_path.clone(),
+                        title: slot.title.clone(),
+                        telemetry: Arc::clone(&slot.telemetry),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Keeps the previous wallpaper when its replacement exited before signalling ready.
+    #[cfg(target_os = "linux")]
+    fn restore_displaced(&mut self) {
+        // A slot without a child while its old worker still waits for the ready event means the
+        // replacement exited; only failures leave `last_error` set.
+        if self.last_error.is_none() {
+            return;
+        }
+        let failed: Vec<String> = self
+            .retiring
+            .iter()
+            .filter(|r| r.ready_event.as_ref().is_some_and(|e| !e.is_signaled()))
+            .filter(|r| {
+                self.workers
+                    .get(&r.monitor_key)
+                    .is_some_and(|s| s.child.is_none())
+            })
+            .map(|r| r.monitor_key.clone())
+            .collect();
+        for key in failed {
+            let old: Vec<RetiringWorker> = self
+                .retiring
+                .extract_if(.., |r| r.monitor_key == key)
+                .collect();
+            self.workers.remove(&key);
+            for mut r in old {
+                if matches!(r.child.try_wait(), Ok(None))
+                    && let Some(d) = self.displaced.remove(&r.child.id())
+                {
+                    self.workers.insert(
+                        d.slot_key.clone(),
+                        WorkerSlot {
+                            monitor_key: d.slot_key,
+                            wallpaper_path: d.wallpaper_path,
+                            title: d.title,
+                            child: Some(r.child),
+                            telemetry: d.telemetry,
+                        },
+                    );
+                } else {
+                    terminate_child(r.child);
+                }
+            }
+        }
+    }
+
+    /// Drops the slots of workers that exited, so a reload does not start them again.
+    #[cfg(target_os = "linux")]
+    pub fn forget_exited(&mut self) {
+        self.workers.retain(|_, slot| slot.child.is_some());
     }
 
     fn poll_retiring(&mut self) {
@@ -947,6 +1040,34 @@ mod tests {
         frame_desktop_host::signal_named_event(&name);
         sup.poll_retiring();
         assert_eq!(retiring_keys(&sup), ["D2"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_replacement_keeps_the_previous_wallpaper() {
+        let mut sup = supervisor_mid_handoff(&["D1"]);
+        let old = sup.retiring[0].child.id();
+        sup.displaced.insert(
+            old,
+            Displaced {
+                slot_key: "D1".into(),
+                wallpaper_path: PathBuf::from("/old"),
+                title: "old".into(),
+                telemetry: Arc::default(),
+            },
+        );
+        sup.workers.get_mut("D1").expect("slot").child =
+            Some(Command::new("false").spawn().expect("spawn false"));
+        for _ in 0..100 {
+            thread::sleep(Duration::from_millis(10));
+            if sup.poll() {
+                break;
+            }
+        }
+        assert!(sup.retiring.is_empty());
+        assert_eq!(sup.active_path(), Some(Path::new("/old")));
+        assert_eq!(sup.workers["D1"].child.as_ref().map(Child::id), Some(old));
+        assert!(sup.last_error.is_some());
     }
 
     #[cfg(windows)]

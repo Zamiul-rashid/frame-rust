@@ -1215,9 +1215,15 @@ impl UiApp {
             if self.supervisor.poll() {
                 self.sync_tray_tooltip();
                 let status = self.supervisor.status(&self.settings);
+                // A failed change or a missing extension is reported at once, not retried.
+                #[cfg(target_os = "linux")]
+                let retry = !self.handle_failed_worker(status.last_error.is_some());
+                #[cfg(windows)]
+                let retry = true;
                 // If an auto-resumed worker fails right after Windows logon (e.g. Explorer
                 // `Progman` not ready yet or transient WebView2 lock), schedule a quiet retry.
-                if status.last_error.is_some()
+                if retry
+                    && status.last_error.is_some()
                     && self.config.auto_resume
                     && !self.settings.monitors.is_empty()
                     && started.elapsed() < Duration::from_secs(90)
@@ -1376,6 +1382,32 @@ impl UiApp {
         } else if let Some(session) = &self.session {
             session.push_setup(notice);
         }
+    }
+
+    /// Keeps the assignment when the extension is the problem, and otherwise restores the one
+    /// from before a change that failed. Returns `true` if the failure was handled.
+    #[cfg(target_os = "linux")]
+    fn handle_failed_worker(&mut self, failed: bool) -> bool {
+        if !failed {
+            return false;
+        }
+        if self
+            .setup
+            .as_ref()
+            .is_some_and(|s| s.notice().state != crate::linux::setup::SetupState::Ready)
+        {
+            self.assignments.waiting = true;
+            return true;
+        }
+        if !self.assignments.recently_changed() {
+            return false;
+        }
+        self.settings.monitors = self.assignments.roll_back();
+        self.supervisor.forget_exited();
+        if let Err(err) = self.settings.save(&self.config_path) {
+            tracing::warn!("could not restore the previous wallpaper assignment: {err}");
+        }
+        true
     }
 
     fn try_auto_resume(&mut self) -> bool {
