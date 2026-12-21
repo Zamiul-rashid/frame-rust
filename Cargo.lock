@@ -1055,6 +1055,8 @@ dependencies = [
  "frame-video",
  "frame-web",
  "serde_json",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -1,0 +1,88 @@
+//! Linux pieces of the worker CLI: Wayland monitor diagnostics (`probe-desktop`), the libmpv/EGL
+//! `bench-video` runner, the first-frame gate behind `--ready-event` for `run-video`, and the
+//! process-group replacement of the Windows `KillOnCloseJob` used to stop `yt-dlp`.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use frame_desktop_host::{
+    DesktopHost, DesktopHostConfig, DesktopHostError, PausePolicy, enumerate_monitors,
+};
+use frame_video::{
+    MPV_END_FILE_REASON_ERROR, MpvEventKind, MpvLibrary, MpvRenderBackend, VideoPlayer,
+    VideoPlayerConfig,
+};
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::layer::{Layer, SubscriberExt};
+use tracing_subscriber::util::SubscriberInitExt;
+
+use crate::{parse_str_flag, parse_u64_flag, resolve_video_input};
+
+/// Set just before the final error line is printed, so no later log line can follow it.
+static LOG_MUTED: AtomicBool = AtomicBool::new(false);
+
+/// Where log lines go: stderr, or nowhere once [`mute_log`] was called.
+fn log_writer() -> Box<dyn io::Write> {
+    if LOG_MUTED.load(Ordering::Acquire) {
+        Box::new(io::sink())
+    } else {
+        Box::new(io::stderr())
+    }
+}
+
+/// Parses a `tracing` filter such as `debug` or `frame_video=trace`. Targets the filter does not
+/// name stay at `warn` unless it sets a default level itself; an unusable filter means `warn`.
+fn log_filter(spec: Option<&str>) -> Targets {
+    let filter: Option<Targets> = spec.and_then(|s| s.parse().ok());
+    match filter {
+        Some(filter) if filter.default_level().is_some() => filter,
+        Some(filter) if filter.iter().next().is_some() => filter.with_default(LevelFilter::WARN),
+        // `zbus` warns about its own match rules whenever a worker disconnects at exit.
+        _ => Targets::new()
+            .with_default(LevelFilter::WARN)
+            .with_target("zbus", LevelFilter::ERROR),
+    }
+}
+
+/// Prints worker warnings to stderr (stdout carries telemetry). `FRAME_LOG`, then `RUST_LOG`,
+/// override the default `warn` level.
+pub(crate) fn init_logging() {
+    let spec = std::env::var("FRAME_LOG")
+        .or_else(|_| std::env::var("RUST_LOG"))
+        .ok();
+    let layer = tracing_subscriber::fmt::layer()
+        .with_writer(log_writer)
+        .with_ansi(false)
+        .without_time()
+        .with_filter(log_filter(spec.as_deref()));
+    // Fails only if a subscriber already exists, which this process never installs elsewhere.
+    let _ = tracing_subscriber::registry().with(layer).try_init();
+}
+
+/// Stops logging, so that the error printed next stays the last line of stderr.
+pub(crate) fn mute_log() {
+    LOG_MUTED.store(true, Ordering::Release);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader};
+
+    use super::*;
+
+    #[test]
+    fn log_filter_defaults_to_warnings() {
+        for spec in [None, Some("not a filter="), Some("frame_video=trace")] {
+            let filter = log_filter(spec);
+            assert_eq!(filter.default_level(), Some(LevelFilter::WARN), "{spec:?}");
+        }
+        assert_eq!(
+            log_filter(Some("debug")).default_level(),
+            Some(LevelFilter::DEBUG)
+        );
+    }
+}
