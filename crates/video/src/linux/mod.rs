@@ -94,6 +94,30 @@ where
     }
 }
 
+/// Sets every pre-init option of the Linux player on `handle`. `d3d11_adapter` has no meaning
+/// here and is ignored.
+fn configure(handle: &MpvHandle, config: &VideoPlayerConfig) -> Result<()> {
+    for (opt, val) in TUNING_OPTIONS {
+        if let Err(err) = handle.set_option_string(opt, val) {
+            tracing::debug!(option = opt, value = val, error = %err, "optional mpv tuning skipped");
+        }
+    }
+    if config.stream_mode {
+        crate::stream_options::apply(handle, config.stream_include_audio)?;
+    }
+    for (opt, val) in BACKEND_OPTIONS {
+        handle.set_option_string(opt, val)?;
+    }
+    handle.set_option_string("hwdec", hwdec_for(config.backend))?;
+    handle.set_option_string("loop-file", if config.loop_file { "inf" } else { "no" })?;
+    handle.set_option_string("mute", if config.muted { "yes" } else { "no" })?;
+    let scale = config.scale_mode.mpv_properties();
+    handle.set_option_string("keepaspect", scale.keepaspect)?;
+    handle.set_option_string("panscan", scale.panscan)?;
+    handle.set_option_string("video-unscaled", scale.video_unscaled)?;
+    Ok(())
+}
+
 /// Creates and initializes an mpv core in render-API mode and starts its render thread.
 ///
 /// # Safety
@@ -119,22 +143,7 @@ where
     }
     let (wl_display, wl_surface) = wayland_pointers(window)?;
     let handle = lib.create_handle()?;
-
-    for (opt, val) in TUNING_OPTIONS {
-        if let Err(err) = handle.set_option_string(opt, val) {
-            tracing::debug!(option = opt, value = val, error = %err, "optional mpv tuning skipped");
-        }
-    }
-    for (opt, val) in BACKEND_OPTIONS {
-        handle.set_option_string(opt, val)?;
-    }
-    handle.set_option_string("hwdec", hwdec_for(config.backend))?;
-    handle.set_option_string("loop-file", if config.loop_file { "inf" } else { "no" })?;
-    handle.set_option_string("mute", if config.muted { "yes" } else { "no" })?;
-    let scale = config.scale_mode.mpv_properties();
-    handle.set_option_string("keepaspect", scale.keepaspect)?;
-    handle.set_option_string("panscan", scale.panscan)?;
-    handle.set_option_string("video-unscaled", scale.video_unscaled)?;
+    configure(&handle, config)?;
     handle.initialize()?;
 
     let _ = handle.set_property_f64("volume", config.volume.clamp(0.0, 100.0));
@@ -170,6 +179,31 @@ mod tests {
         assert!(BACKEND_OPTIONS.contains(&("vo", "libmpv")));
         assert_eq!(hwdec_for(MpvRenderBackend::default()), "auto-safe");
         assert_eq!(hwdec_for(MpvRenderBackend::GpuD3d11), "auto-safe");
+    }
+
+    #[test]
+    fn stream_mode_is_applied_to_the_linux_player() {
+        let Ok(lib) = MpvLibrary::load(None) else {
+            eprintln!("SKIPPED: libmpv is not installed");
+            return;
+        };
+        for (stream_mode, whitelist, cache) in [
+            (false, "", "no"),
+            (true, "protocol_whitelist=https,tls,tcp,hls,crypto", "yes"),
+        ] {
+            let handle = lib.create_handle().unwrap();
+            let config = VideoPlayerConfig {
+                stream_mode,
+                ..VideoPlayerConfig::default()
+            };
+            configure(&handle, &config).unwrap();
+            handle.initialize().unwrap();
+            let get = |name| handle.get_property_string(name).unwrap_or_default();
+            // `httpproxy` is appended when the caller has a proxy configured.
+            assert_eq!(get("demuxer-lavf-o").replace(",httpproxy", ""), whitelist);
+            assert_eq!(get("cache"), cache);
+            assert_eq!(get("aid") == "no", stream_mode);
+        }
     }
 
     #[test]
