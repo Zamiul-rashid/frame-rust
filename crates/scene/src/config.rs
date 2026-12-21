@@ -632,6 +632,11 @@ fn normalize_exe_name(raw: &str) -> String {
     if base.is_empty() {
         return String::new();
     }
+    // Linux program names have no suffix. A `.exe` from an older rule or a Wine program is
+    // dropped; matching ignores it there.
+    #[cfg(target_os = "linux")]
+    return base.strip_suffix(".exe").unwrap_or(&base).to_string();
+    #[cfg(not(target_os = "linux"))]
     if base.ends_with(".exe") {
         base
     } else {
@@ -813,9 +818,15 @@ mod tests {
 
         assert_eq!(cfg.display_mode, "span");
         assert_eq!(cfg.app_rules.len(), 2);
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(cfg.app_rules[0].exe_name, "chrome.exe");
+        #[cfg(target_os = "linux")]
+        assert_eq!(cfg.app_rules[0].exe_name, "chrome");
         assert_eq!(cfg.app_rules[0].action, AppRuleAction::KeepRunning);
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(cfg.app_rules[1].exe_name, "vlc.exe");
+        #[cfg(target_os = "linux")]
+        assert_eq!(cfg.app_rules[1].exe_name, "vlc");
         assert_eq!(cfg.app_rules[1].action, AppRuleAction::Mute);
 
         let disp = cfg.display_override_for_path(wp);

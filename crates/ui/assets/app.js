@@ -98,6 +98,11 @@
     "ob.startWindows": "Start at login",
     "settings.pauseBatterySaver": "Pause in power saver mode",
     "ob.pauseBatterySaver": "Pause in power saver mode",
+    "settings.appRulePlaceholder": "e.g. firefox, obs, vlc",
+    "settings.quickChrome": "chrome · Keep Running",
+    "settings.quickObs": "obs · Pause",
+    "settings.quickVlc": "vlc · Mute",
+    "settings.quickDiscord": "discord · Keep Running",
     "yt.libmpvMissing": "libmpv not found (Download works; Direct Stream needs libmpv).",
     "yt.libmpvNote": "Direct streaming requires <code>libmpv.so.2</code> (not found). Install your distribution's libmpv package, or use <strong>Download &amp; Save</strong> for shorter videos.",
     "yt.toolMissingDetail": "Install yt-dlp with your package manager or pipx, put it on PATH or in ~/.local/bin, or set FRAME_YTDLP_PATH, then click Recheck Tools. frame-rust does not bundle yt-dlp.",
@@ -113,6 +118,11 @@
     LIB_TYPES.push("GIF");
     state.libFilters.types.add("GIF");
     buildFilterDrawers();
+    for (const chip of document.querySelectorAll("#app-rule-chips .quick-chip")) {
+      // OBS is `obs64.exe` on Windows but `obs` here.
+      chip.dataset.quickExe = chip.dataset.quickExe.replace(/\.exe$/i, "").toLowerCase()
+        .replace(/^obs64$/, "obs");
+    }
     for (const el of document.querySelectorAll("[data-linux-only]")) el.hidden = false;
     // Spanning one wallpaper across monitors is not supported on Linux yet.
     for (const el of document.querySelectorAll('[data-display-mode="span"]')) el.hidden = true;
@@ -2800,7 +2810,9 @@
     if (!exe) return;
     exe = exe.split(/[\\/]/).pop().trim().toLowerCase();
     if (!exe) return;
-    if (!exe.endsWith(".exe")) exe += ".exe";
+    if (document.documentElement.dataset.platform === "linux") exe = exe.replace(/\.exe$/, "");
+    else if (!exe.endsWith(".exe")) exe += ".exe";
+    if (!exe) return;
     const existing = state.appRulesDraft.find((r) => r.exe_name.toLowerCase() === exe);
     if (existing) {
       existing.action = action;
