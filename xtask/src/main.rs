@@ -50,7 +50,7 @@ fn run_tests() -> Result<(), ()> {
 fn append_package_selection(args: &mut Vec<&str>) {
     if cfg!(target_os = "linux") {
         args.push("--locked");
-        // Only the platform-neutral and headless crates support Linux.
+        // Every crate with a Linux build.
         for package in [
             "frame-pkg",
             "frame-scene",
@@ -60,6 +60,8 @@ fn append_package_selection(args: &mut Vec<&str>) {
             "frame-video",
             "frame-desktop-host",
             "frame-tools",
+            "frame-web",
+            "frame-ui",
             "xtask",
         ] {
             args.extend(["-p", package]);

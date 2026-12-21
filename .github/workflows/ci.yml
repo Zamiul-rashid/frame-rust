@@ -49,7 +49,9 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libasound2-dev libwayland-dev libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+          # frame-web and frame-ui need WebKitGTK 4.1 (wry: 2.38 or newer) and GTK 3 (3.22 or newer).
+          sudo apt-get install -y build-essential pkg-config libasound2-dev libwayland-dev libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
+            libwebkit2gtk-4.1-dev libgtk-3-dev dbus
           install -d -m 700 "$RUNNER_TEMP/frame-rust-runtime"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/frame-rust-runtime" >> "$GITHUB_ENV"
           # Mesa's ICD filename varies between distribution releases.
