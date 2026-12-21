@@ -1,4 +1,5 @@
-//! Keyless, legal, free external wallpaper source clients powered by native Windows `WinHttp`:
+//! Keyless, legal, free external wallpaper source clients powered by native Windows `WinHttp`
+//! (`ureq` + rustls on Linux):
 //!
 //! 1. **Wallhaven** (`wallhaven.cc/api/v1`) — SFW 4K/8K/Ultrawide static wallpapers (keyless).
 //! 2. **NASA Live Loops** (`images-api.nasa.gov`) — Public Domain HD space/Earth/ISS MP4 video loops.
@@ -9,6 +10,7 @@
 //! valid `project.json` + `preview.jpg` so they behave identically to installed wallpapers.
 
 use std::collections::BTreeSet;
+#[cfg(windows)]
 use std::ffi::c_void;
 use std::fs;
 use std::io::Write;
@@ -18,6 +20,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(windows)]
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY,
     WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS,
@@ -27,6 +30,7 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
     WinHttpSetTimeouts,
 };
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
 const USER_AGENT: &str = concat!(
@@ -136,10 +140,21 @@ pub struct ExternalSourcePageResult {
 
 /// Base directory storing wallpapers downloaded from free keyless external sources.
 #[must_use]
+#[cfg(windows)]
 pub fn external_downloads_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
+    base.join("frame-rust").join("downloads")
+}
+
+/// Base directory storing wallpapers downloaded from free keyless external sources.
+///
+/// Linux sibling: the XDG base directory.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn external_downloads_dir() -> PathBuf {
+    let base = frame_scene::linux_paths::data_home().unwrap_or_else(std::env::temp_dir);
     base.join("frame-rust").join("downloads")
 }
 
@@ -815,8 +830,10 @@ fn is_open_wikimedia_license(lic: &str) -> bool {
 
 // ── Native Windows WinHttp Transport (RAII, Zero Extra Crates) ───────────────
 
+#[cfg(windows)]
 struct WinHttpHandle(*mut c_void);
 
+#[cfg(windows)]
 impl Drop for WinHttpHandle {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -878,6 +895,49 @@ where
     http_get_stream_with_redirect(host, path, max_bytes, true, &mut on_chunk)
 }
 
+#[cfg(target_os = "linux")]
+fn http_get_stream_with_redirect<F>(
+    host: &str,
+    path: &str,
+    max_bytes: usize,
+    allow_redirects: bool,
+    on_chunk: F,
+) -> Result<(), String>
+where
+    F: FnMut(&[u8], u64) -> Result<(), String>,
+{
+    use crate::linux::http::{self, HttpError};
+
+    let options = http::Options {
+        user_agent: USER_AGENT,
+        accept: Some("application/json, */*"),
+        accept_on_redirect: true,
+        max_bytes,
+        truncate: false,
+        redirects: allow_redirects.then_some(checked_redirect as http::RedirectCheck),
+    };
+    http::get(host, &path.replace(' ', "%20"), &options, on_chunk).map_err(|err| match err {
+        HttpError::Status(429) => {
+            format!("{host} rate limit reached (HTTP 429). Please wait a few seconds and retry.")
+        }
+        HttpError::Status(status) => format!("{host} returned HTTP {status}"),
+        HttpError::TooLarge => format!(
+            "Download exceeded safety limit ({} MB)",
+            max_bytes / (1024 * 1024)
+        ),
+        HttpError::Transport(e) => format!("HTTP request to {host} failed: {e}"),
+        other => other.to_string(),
+    })
+}
+
+/// Holds every redirect hop to the same HTTPS host allow-list as the original URL.
+#[cfg(target_os = "linux")]
+fn checked_redirect(url: &str) -> Result<(String, String), String> {
+    validate_allowed_download_url(url)?;
+    split_https_url(url)
+}
+
+#[cfg(windows)]
 fn http_get_stream_with_redirect<F>(
     host: &str,
     path: &str,
@@ -917,6 +977,7 @@ where
     }
 }
 
+#[cfg(windows)]
 fn http_get_stream_once<F>(
     host: &str,
     path: &str,
@@ -1119,6 +1180,7 @@ fn split_https_url(url: &str) -> Result<(String, String), String> {
     Ok((host.to_string(), path.replace(' ', "%20")))
 }
 
+#[cfg(windows)]
 fn encode_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }

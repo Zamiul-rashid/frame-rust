@@ -22,7 +22,6 @@ pub mod ipc;
 mod linux;
 #[cfg(windows)]
 pub mod protocol;
-#[cfg(windows)]
 pub mod sources;
 #[cfg(windows)]
 pub mod supervisor;
