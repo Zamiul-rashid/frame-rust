@@ -179,7 +179,7 @@
       return Promise.resolve(i18n.catalogs[language]);
     }
     if (!i18n.loading[language]) {
-      i18n.loading[language] = fetch(`https://frameui.localhost/i18n/${language}.json`)
+      i18n.loading[language] = fetch(`i18n/${language}.json`)
         .then((res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           return res.json();

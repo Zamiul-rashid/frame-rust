@@ -1,15 +1,28 @@
-//! Custom `https://frameui.localhost/` protocol serving embedded UI assets and
+//! Custom `https://frameui.localhost/` (Linux: `frameui://localhost/`) protocol serving embedded UI assets and
 //! allow-listed local wallpaper preview images (`preview.gif`, `preview.jpg`, `preview.png`).
 
 use std::borrow::Cow;
+#[cfg(target_os = "linux")]
+use std::cell::Cell;
+#[cfg(target_os = "linux")]
+use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
+#[cfg(target_os = "linux")]
+use std::io::Read;
+#[cfg(windows)]
 use std::mem::size_of;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
@@ -17,11 +30,14 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageReader, Rgb, RgbImage};
+#[cfg(windows)]
 use windows::Win32::Foundation::SIZE;
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
 };
+#[cfg(windows)]
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFAttributes, IMFSourceReader, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE,
     MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
@@ -30,19 +46,46 @@ use windows::Win32::Media::MediaFoundation::{
     MFCreateSourceReaderFromURL, MFMediaType_Video, MFSTARTUP_LITE, MFShutdown, MFStartup,
     MFVideoFormat_RGB32,
 };
+#[cfg(windows)]
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+#[cfg(windows)]
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
 };
+#[cfg(windows)]
 use windows::core::{GUID, Interface, PCWSTR};
 use wry::http::{Request, Response, StatusCode, header};
+
+/// Returns `true` when `url` is a page of the embedded UI, the only origin allowed to send
+/// IPC requests or be navigated to. The trailing slash is part of the comparison, so
+/// `frameui://localhost.example/` does not pass.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn is_trusted_ui_url(url: &str) -> bool {
+    url.strip_prefix(UI_ORIGIN)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
 
 /// Custom scheme registered with `wry` (`https://frameui.localhost/`).
 pub const UI_PROTOCOL_SCHEME: &str = "frameui";
 
+/// Origin of every UI asset and preview URL, in the form WebView2 exposes custom schemes.
+#[cfg(windows)]
+pub const UI_ORIGIN: &str = "https://frameui.localhost";
+
+/// Origin of every UI asset and preview URL, in the form WebKitGTK exposes custom schemes.
+#[cfg(target_os = "linux")]
+pub const UI_ORIGIN: &str = "frameui://localhost";
+
 /// Root URL loaded by the desktop UI WebView2 instance.
+#[cfg(windows)]
 pub const UI_ENTRY_URL: &str = "https://frameui.localhost/index.html";
+
+/// Root URL loaded by the desktop UI WebKitGTK instance.
+#[cfg(target_os = "linux")]
+pub const UI_ENTRY_URL: &str = "frameui://localhost/index.html";
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const STYLES_CSS: &str = include_str!("../assets/styles.css");
@@ -132,10 +175,24 @@ pub fn serve_ui_request(
 }
 
 /// Directory storing on-disk static JPEG grid thumbnails (`%LOCALAPPDATA%\frame-rust\thumbs`).
+#[cfg(windows)]
 fn thumbnail_cache_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
+    base.join("frame-rust").join("thumbs")
+}
+
+/// Directory storing on-disk static JPEG grid thumbnails (`%LOCALAPPDATA%\frame-rust\thumbs`).
+///
+/// Linux sibling: the XDG base directory.
+#[cfg(target_os = "linux")]
+fn thumbnail_cache_dir() -> PathBuf {
+    // Tests must never touch the user's cache: they inject a private folder.
+    #[cfg(test)]
+    return test_env::cache_dir();
+    #[cfg_attr(test, allow(unreachable_code))]
+    let base = frame_scene::linux_paths::cache_home().unwrap_or_else(std::env::temp_dir);
     base.join("frame-rust").join("thumbs")
 }
 
@@ -165,10 +222,12 @@ pub fn is_video_preview_path(path: &Path) -> bool {
 }
 
 /// RAII guard for per-call COM initialization on the protocol handler thread.
+#[cfg(windows)]
 struct ComInitGuard {
     initialized: bool,
 }
 
+#[cfg(windows)]
 impl ComInitGuard {
     fn init() -> Self {
         // SAFETY: `CoInitializeEx` is safe to call on any thread; `RPC_E_CHANGED_MODE` returns
@@ -180,6 +239,7 @@ impl ComInitGuard {
     }
 }
 
+#[cfg(windows)]
 impl Drop for ComInitGuard {
     fn drop(&mut self) {
         if self.initialized {
@@ -192,8 +252,10 @@ impl Drop for ComInitGuard {
 }
 
 /// RAII guard ensuring a GDI `HBITMAP` is released with `DeleteObject`.
+#[cfg(windows)]
 struct OwnedBitmap(HBITMAP);
 
+#[cfg(windows)]
 impl Drop for OwnedBitmap {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -205,9 +267,11 @@ impl Drop for OwnedBitmap {
     }
 }
 
+#[cfg(windows)]
 /// RAII guard ensuring a memory `HDC` is released with `DeleteDC`.
 struct OwnedDc(HDC);
 
+#[cfg(windows)]
 impl Drop for OwnedDc {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -220,8 +284,10 @@ impl Drop for OwnedDc {
 }
 
 /// RAII guard pairing `MFStartup` with `MFShutdown`.
+#[cfg(windows)]
 struct MfInitGuard;
 
+#[cfg(windows)]
 impl MfInitGuard {
     fn start() -> Option<Self> {
         // SAFETY: `MFStartup(MF_VERSION, MFSTARTUP_LITE)` initializes Media Foundation ref-counted.
@@ -231,6 +297,7 @@ impl MfInitGuard {
     }
 }
 
+#[cfg(windows)]
 impl Drop for MfInitGuard {
     fn drop(&mut self) {
         // SAFETY: Paired with a successful `MFStartup` above.
@@ -240,6 +307,7 @@ impl Drop for MfInitGuard {
     }
 }
 
+#[cfg(windows)]
 fn to_wide_null(path: &Path) -> Vec<u16> {
     path.as_os_str()
         .encode_wide()
@@ -247,6 +315,7 @@ fn to_wide_null(path: &Path) -> Vec<u16> {
         .collect()
 }
 
+#[cfg(windows)]
 /// Extracts a video cover frame via Windows Shell (`IShellItemImageFactory::GetImage`),
 /// leveraging OS codecs and Explorer's thumbnail pipeline with zero external DLLs.
 fn extract_video_frame_shell(path: &Path) -> Option<RgbImage> {
@@ -331,6 +400,7 @@ fn extract_video_frame_shell(path: &Path) -> Option<RgbImage> {
     Some(rgb)
 }
 
+#[cfg(windows)]
 /// Fallback native video cover frame extractor via Windows Media Foundation (`IMFSourceReader`),
 /// ensuring local `.mp4`/`.mov`/`.wmv` covers still generate even when Explorer thumbnails are
 /// disabled or when open-GOP MP4s have an empty `stss` sync-sample table (`stss count=0`).
@@ -342,6 +412,7 @@ fn extract_video_frame_mf(path: &Path) -> Option<RgbImage> {
         .or_else(|| extract_video_frame_mf_at(path, None))
 }
 
+#[cfg(windows)]
 fn extract_video_frame_mf_at(path: &Path, seek_hns: Option<i64>) -> Option<RgbImage> {
     let _com = ComInitGuard::init();
     let _mf = MfInitGuard::start()?;
@@ -525,9 +596,16 @@ fn extract_video_frame_mf_at(path: &Path, seek_hns: Option<i64>) -> Option<RgbIm
 fn extract_video_frame_worker(path: &Path) -> Option<RgbImage> {
     static WORKER_THUMB_LOCK: Mutex<()> = Mutex::new(());
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    #[cfg(windows)]
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+    #[cfg(windows)]
     let worker = crate::supervisor::resolve_worker_executable();
+    #[cfg(target_os = "linux")]
+    let worker = {
+        WORKER_REJECTED_FILE.set(false);
+        thumbnail_worker()
+    };
     if !worker.is_file() {
         return None;
     }
@@ -541,20 +619,42 @@ fn extract_video_frame_worker(path: &Path) -> Option<RgbImage> {
 
     let _guard = WORKER_THUMB_LOCK.lock().ok()?;
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = TempFileGuard(
-        std::env::temp_dir().join(format!("frame_ui_vthumb_{}_{seq}.jpg", std::process::id())),
-    );
+    #[cfg(windows)]
+    let tmp_dir = std::env::temp_dir();
+    // Not the shared `/tmp`: a predictable name there could be pre-planted as a symlink.
+    #[cfg(target_os = "linux")]
+    let tmp_dir = {
+        let dir = thumbnail_cache_dir();
+        fs::create_dir_all(&dir).ok()?;
+        dir
+    };
+    let tmp =
+        TempFileGuard(tmp_dir.join(format!("frame_ui_vthumb_{}_{seq}.jpg", std::process::id())));
 
-    let mut child = Command::new(&worker)
+    let mut command = Command::new(&worker);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
         .arg("video-thumb")
         .arg(path)
         .arg(&tmp.0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    // Linux reads the worker's error to tell a bad file from a broken setup.
+    #[cfg(target_os = "linux")]
+    command.stderr(Stdio::piped());
+    #[cfg(target_os = "linux")]
+    let started = Instant::now();
+    let mut child = command.spawn().ok()?;
+    #[cfg(target_os = "linux")]
+    let report = child.stderr.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+    });
 
     let deadline = Instant::now() + Duration::from_secs(6);
     let succeeded = loop {
@@ -575,6 +675,15 @@ fn extract_video_frame_worker(path: &Path) -> Option<RgbImage> {
             }
         }
     };
+    #[cfg(target_os = "linux")]
+    {
+        let report = report.and_then(|r| r.join().ok()).unwrap_or_default();
+        WORKER_REJECTED_FILE.set(
+            !succeeded
+                && started.elapsed() < WORKER_DECODE_DEADLINE
+                && DECODE_FAILURES.iter().any(|m| report.contains(m)),
+        );
+    }
     if !succeeded {
         return None;
     }
@@ -589,9 +698,12 @@ fn extract_video_frame_worker(path: &Path) -> Option<RgbImage> {
 }
 
 fn build_video_thumbnail_jpeg(path: &Path) -> Option<Vec<u8>> {
+    #[cfg(windows)]
     let rgb = extract_video_frame_shell(path)
         .or_else(|| extract_video_frame_mf(path))
         .or_else(|| extract_video_frame_worker(path))?;
+    #[cfg(target_os = "linux")]
+    let rgb = extract_video_frame_worker(path)?;
     let dyn_img = DynamicImage::ImageRgb8(rgb);
     let resized = if dyn_img.width() > 480 || dyn_img.height() > 270 {
         dyn_img.thumbnail(480, 270).to_rgb8()
@@ -653,6 +765,91 @@ pub fn build_static_thumbnail_jpeg(path: &Path) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Temporary sibling of `cache_file`, unique per call: several protocol threads may build
+/// the same thumbnail at once.
+#[cfg(target_os = "linux")]
+fn unique_tmp_path(cache_file: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    cache_file.with_extension(format!("{}.{seq}.tmp", std::process::id()))
+}
+
+/// Errors of `frame-tools video-thumb` that mean the video itself could not be decoded.
+#[cfg(target_os = "linux")]
+const DECODE_FAILURES: [&str; 2] = [
+    "libmpv produced no cover image frame",
+    "generated cover frame is not a valid JPEG",
+];
+
+/// The worker gives up decoding after this long and then reports the same errors, so a
+/// later failure says nothing about the file.
+#[cfg(target_os = "linux")]
+const WORKER_DECODE_DEADLINE: Duration = Duration::from_secs(5);
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    /// Whether this thread's last worker run rejected the video itself.
+    static WORKER_REJECTED_FILE: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(target_os = "linux")]
+fn thumbnail_worker() -> PathBuf {
+    #[cfg(test)]
+    if let Some(fake) = test_env::worker() {
+        return fake;
+    }
+    crate::linux::process::resolve_worker_executable()
+}
+
+/// Builds and caches the thumbnail `cache_file`. Videos are built one at a time, and whoever
+/// waited for a build takes over its result, success or failure, instead of repeating it.
+///
+/// A file that cannot be decoded is remembered until it changes (and so gets a new
+/// `cache_file` name) or the UI restarts. Other failures (no worker, no libmpv, timeout)
+/// are retried by the next request.
+#[cfg(target_os = "linux")]
+fn build_unless_known_broken(cache_file: &Path, path: &Path) -> Option<Vec<u8>> {
+    static BROKEN: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    static FAILED_AT: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
+    static VIDEO_TURN: Mutex<()> = Mutex::new(());
+
+    let is_video = is_video_preview_path(path);
+    let asked = Instant::now();
+    let _turn = is_video.then(|| VIDEO_TURN.lock().unwrap_or_else(PoisonError::into_inner));
+    if let Ok(cached) = fs::read(cache_file)
+        && !cached.is_empty()
+    {
+        return Some(cached);
+    }
+    if BROKEN.lock().is_ok_and(|set| set.contains(cache_file))
+        || FAILED_AT
+            .lock()
+            .is_ok_and(|map| map.get(cache_file).is_some_and(|at| *at >= asked))
+    {
+        return None;
+    }
+    let Some(jpeg) = build_static_thumbnail_jpeg(path) else {
+        if !is_video || WORKER_REJECTED_FILE.get() {
+            if let Ok(mut set) = BROKEN.lock() {
+                set.insert(cache_file.to_path_buf());
+            }
+        } else if let Ok(mut map) = FAILED_AT.lock() {
+            map.insert(cache_file.to_path_buf(), Instant::now());
+        }
+        return None;
+    };
+    if cache_file
+        .parent()
+        .is_some_and(|dir| fs::create_dir_all(dir).is_ok())
+    {
+        let tmp = unique_tmp_path(cache_file);
+        if fs::write(&tmp, &jpeg).is_ok() {
+            let _ = fs::rename(&tmp, cache_file);
+        }
+    }
+    Some(jpeg)
+}
+
 fn load_or_build_thumbnail(key: &str, path: &Path) -> Option<Vec<u8>> {
     let stamp = file_stamp(path)?;
     let cache_dir = thumbnail_cache_dir();
@@ -662,14 +859,19 @@ fn load_or_build_thumbnail(key: &str, path: &Path) -> Option<Vec<u8>> {
     {
         return Some(cached);
     }
-    let jpeg = build_static_thumbnail_jpeg(path)?;
-    if fs::create_dir_all(&cache_dir).is_ok() {
-        let tmp = cache_dir.join(format!("{key}_{stamp}.{}.tmp", std::process::id()));
-        if fs::write(&tmp, &jpeg).is_ok() {
-            let _ = fs::rename(&tmp, &cache_file);
+    #[cfg(target_os = "linux")]
+    return build_unless_known_broken(&cache_file, path);
+    #[cfg(windows)]
+    {
+        let jpeg = build_static_thumbnail_jpeg(path)?;
+        if fs::create_dir_all(&cache_dir).is_ok() {
+            let tmp = cache_dir.join(format!("{key}_{stamp}.{}.tmp", std::process::id()));
+            if fs::write(&tmp, &jpeg).is_ok() {
+                let _ = fs::rename(&tmp, &cache_file);
+            }
         }
+        Some(jpeg)
     }
-    Some(jpeg)
 }
 
 fn serve_preview(
@@ -796,9 +998,250 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
+/// Per-thread test stand-ins for the user's thumbnail cache and the installed worker.
+#[cfg(all(test, target_os = "linux"))]
+mod test_env {
+    use std::cell::RefCell;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static CACHE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        static WORKER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn cache_dir() -> PathBuf {
+        CACHE
+            .with_borrow(Clone::clone)
+            .expect("tests that build thumbnails must hold a `TempCache`")
+    }
+
+    pub(super) fn worker() -> Option<PathBuf> {
+        WORKER.with_borrow(Clone::clone)
+    }
+
+    /// Points the current thread at `cache` and `worker`.
+    pub(super) fn inject(cache: &Path, worker: Option<&Path>) {
+        CACHE.set(Some(cache.to_path_buf()));
+        WORKER.set(worker.map(Path::to_path_buf));
+    }
+
+    /// A private cache folder for the current thread, removed on drop.
+    pub(super) struct TempCache(pub PathBuf);
+
+    impl TempCache {
+        pub(super) fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("frame-ui-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            inject(&dir, None);
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempCache {
+        fn drop(&mut self) {
+            CACHE.set(None);
+            WORKER.set(None);
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Writes an executable `/bin/sh` script standing in for `frame-tools`; `$3` is the
+    /// output path and every run is counted in `runs`.
+    #[cfg(target_os = "linux")]
+    fn fake_worker(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let script = dir.join(name);
+        // Written by a child, so no thread of this process ever holds it open for writing
+        // (which would make `exec` fail with `ETXTBSY`).
+        let status = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '#!/bin/sh\necho >> "$0.runs"\n%s\n' "$2" > "$1" && chmod +x "$1""#,
+                "-",
+            ])
+            .arg(&script)
+            .arg(body)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        script
+    }
+
+    #[cfg(target_os = "linux")]
+    fn runs(worker: &Path) -> usize {
+        let mut log = worker.as_os_str().to_os_string();
+        log.push(".runs");
+        fs::read_to_string(log).map_or(0, |s| s.lines().count())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_files_that_fail_to_decode_are_remembered_as_broken() {
+        let cache = test_env::TempCache::new("broken");
+        let dir = cache.0.clone();
+        let video = dir.join("clip.mp4");
+        fs::write(&video, b"x").unwrap();
+        let cache_file = dir.join("clip.jpg");
+        let attempt = |worker: &Path| {
+            test_env::inject(&dir, Some(worker));
+            assert!(build_unless_known_broken(&cache_file, &video).is_none());
+        };
+
+        // Retried: no worker, a worker that cannot start, no libmpv, a crash.
+        attempt(&dir.join("absent"));
+        let no_start = dir.join("no-start");
+        fs::write(&no_start, b"not executable").unwrap();
+        attempt(&no_start);
+        let no_mpv = fake_worker(
+            &dir,
+            "no-mpv",
+            "echo 'Error: failed to load libmpv: missing' >&2; exit 1",
+        );
+        attempt(&no_mpv);
+        attempt(&no_mpv);
+        assert_eq!(runs(&no_mpv), 2);
+        let crash = fake_worker(&dir, "crash", "kill -SEGV $$");
+        attempt(&crash);
+        attempt(&crash);
+        assert_eq!(runs(&crash), 2);
+
+        // Remembered: the decoder rejected the file.
+        let bad_file = fake_worker(
+            &dir,
+            "bad-file",
+            "echo 'Error: libmpv produced no cover image frame' >&2; exit 1",
+        );
+        attempt(&bad_file);
+        attempt(&bad_file);
+        attempt(&no_mpv);
+        assert_eq!((runs(&bad_file), runs(&no_mpv)), (1, 2));
+
+        // The markers must stay in step with the worker's messages.
+        let tools = include_str!("../../tools/src/main.rs");
+        assert!(DECODE_FAILURES.iter().all(|m| tools.contains(m)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn simultaneous_requests_share_one_build_even_when_it_hangs() {
+        let cache = test_env::TempCache::new("turns");
+        let dir = cache.0.clone();
+        let video = dir.join("clip.mp4");
+        fs::write(&video, b"x").unwrap();
+        let jpeg = dir.join("frame.src");
+        RgbImage::new(8, 8)
+            .save_with_format(&jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
+        // Hangs the first time, delivers a frame afterwards.
+        let worker = fake_worker(
+            &dir,
+            "hang-once",
+            &format!(
+                r#"if [ -e "$0.hung" ]; then sleep 0.3; cp '{}' "$3"; else : > "$0.hung"; exec sleep 30; fi"#,
+                jpeg.display()
+            ),
+        );
+        let request = |cache_file: &Path| {
+            std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..3)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            test_env::inject(&dir, Some(&worker));
+                            build_unless_known_broken(cache_file, &video).is_some()
+                        })
+                    })
+                    .collect();
+                threads
+                    .into_iter()
+                    .map(|t| t.join().unwrap())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let cache_file = dir.join("clip.jpg");
+        let started = Instant::now();
+        assert_eq!(request(&cache_file), [false; 3]);
+        assert!(started.elapsed() < Duration::from_secs(11));
+        assert_eq!(runs(&worker), 1);
+        // A timeout is not remembered, and a success is shared through the cache.
+        assert_eq!(request(&cache_file), [true; 3]);
+        assert_eq!(runs(&worker), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_embedded_origin_is_trusted() {
+        assert!(is_trusted_ui_url(UI_ENTRY_URL));
+        assert!(is_trusted_ui_url("frameui://localhost/"));
+        for url in [
+            "frameui://localhost",
+            "frameui://localhost.evil/",
+            "frameui://localhost@evil/",
+            "https://frameui.localhost/",
+            "https://example.org/?frameui://localhost/",
+            "about:blank",
+            "file:///etc/passwd",
+        ] {
+            assert!(!is_trusted_ui_url(url), "{url}");
+        }
+    }
+
+    /// The UI shell serves requests from worker threads.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn requests_can_be_served_concurrently_off_the_main_thread() {
+        let dir = std::env::temp_dir().join(format!("frame-ui-threads-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let broken = dir.join("broken.png");
+        fs::write(&broken, b"not an image").unwrap();
+        let registry = PreviewRegistry::default();
+        registry.replace_all(HashMap::from([("broken".to_string(), broken)]));
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let registry = registry.clone();
+                scope.spawn(move || {
+                    let request = Request::builder()
+                        .uri(format!("{UI_ORIGIN}/app.js"))
+                        .body(Vec::new())
+                        .unwrap();
+                    let response = serve_ui_request(&registry, "en", &request);
+                    assert_eq!(response.status(), StatusCode::OK);
+                });
+            }
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn serves_requests_addressed_to_the_webkit_origin() {
+        let registry = PreviewRegistry::default();
+        for (path, status) in [
+            ("index.html", StatusCode::OK),
+            ("app.js", StatusCode::OK),
+            ("preview/..%2F..%2Fetc%2Fpasswd", StatusCode::BAD_REQUEST),
+            ("preview/unknown?mode=thumb", StatusCode::NOT_FOUND),
+            ("../Cargo.toml", StatusCode::NOT_FOUND),
+        ] {
+            let request = Request::builder()
+                .uri(format!("{UI_ORIGIN}/{path}"))
+                .body(Vec::new())
+                .unwrap();
+            assert_eq!(
+                serve_ui_request(&registry, "en", &request).status(),
+                status,
+                "{path}"
+            );
+        }
+        // Root-relative asset references work under both custom-protocol origins.
+        assert!(!INDEX_HTML.contains("frameui.localhost"));
+        assert!(!APP_JS.contains("frameui.localhost"));
+    }
 
     #[test]
     fn maps_image_mime_types_and_blocks_preview_traversal() {
@@ -825,6 +1268,8 @@ mod tests {
 
     #[test]
     fn serves_embedded_ui_assets_and_registered_preview() {
+        #[cfg(target_os = "linux")]
+        let _cache = test_env::TempCache::new("assets");
         let dir = std::env::temp_dir().join("frame_ui_proto_test");
         let _ = fs::create_dir_all(&dir);
         let gif = dir.join("preview.gif");
@@ -961,6 +1406,8 @@ mod tests {
         if !sample.is_file() {
             return;
         }
+        #[cfg(target_os = "linux")]
+        let _cache = test_env::TempCache::new("sample");
         let jpeg = build_static_thumbnail_jpeg(&sample)
             .unwrap_or_else(|| panic!("video cover extraction failed for {}", sample.display()));
         assert!(jpeg.starts_with(&[0xFF, 0xD8, 0xFF]));

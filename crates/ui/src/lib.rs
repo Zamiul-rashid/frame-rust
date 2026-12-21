@@ -19,7 +19,6 @@ pub mod instance;
 pub mod ipc;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(windows)]
 pub mod protocol;
 pub mod sources;
 #[cfg(windows)]
