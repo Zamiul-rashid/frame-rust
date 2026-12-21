@@ -5,7 +5,6 @@
 
 #[cfg(windows)]
 pub mod app;
-#[cfg(windows)]
 pub mod archive;
 #[cfg(windows)]
 pub mod autostart;

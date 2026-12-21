@@ -60,7 +60,12 @@ pub fn extract_wallpaper_archive_into(
         .and_then(|s| s.to_str())
         .unwrap_or("wallpaper");
     let slug = sanitize_slug(stem);
+    #[cfg(windows)]
     let hash = fnv1a_hash_str(&archive_path.to_string_lossy().to_ascii_lowercase());
+    // Linux paths are case-sensitive bytes: `A.zip` and `a.zip`, or two names that differ
+    // only in invalid UTF-8, are different imports.
+    #[cfg(target_os = "linux")]
+    let hash = fnv1a_hash(archive_path.as_os_str().as_encoded_bytes());
     let dest_dir = downloads_root.join(format!("import-{slug}-{hash:08x}"));
 
     if dest_dir.exists() {
@@ -119,11 +124,17 @@ pub fn extract_wallpaper_archive_into(
     })
 }
 
+#[cfg(windows)]
 fn downloads_root_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     base.join("frame-rust").join("downloads")
+}
+
+#[cfg(target_os = "linux")]
+fn downloads_root_dir() -> PathBuf {
+    crate::sources::external_downloads_dir()
 }
 
 /// Validates and normalizes an archive entry path, blocking Zip-Slip (`..`, drive letters, roots)
@@ -133,6 +144,13 @@ fn sanitize_archive_rel_path(raw: &str) -> Option<PathBuf> {
         return None;
     }
     let normalized = raw.replace('\\', "/");
+    // `Component::Prefix` only exists on Windows, so reject drive letters explicitly.
+    #[cfg(target_os = "linux")]
+    if let [drive, b':', ..] = normalized.as_bytes()
+        && drive.is_ascii_alphabetic()
+    {
+        return None;
+    }
     let mut out = PathBuf::new();
     for comp in Path::new(&normalized).components() {
         match comp {
@@ -456,9 +474,14 @@ fn sanitize_slug(raw: &str) -> String {
     }
 }
 
+#[cfg(windows)]
 fn fnv1a_hash_str(s: &str) -> u32 {
+    fnv1a_hash(s.as_bytes())
+}
+
+fn fnv1a_hash(bytes: &[u8]) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
-    for b in s.as_bytes() {
+    for b in bytes {
         h ^= u32::from(*b);
         h = h.wrapping_mul(0x0100_0193);
     }
@@ -467,6 +490,7 @@ fn fnv1a_hash_str(s: &str) -> u32 {
 
 /// Renders an offscreen `640×360` preview PNG for an imported Live2D model using the
 /// companion `frame-tools.exe` binary (windowless). Returns `true` if `out_png` was created.
+#[cfg(windows)]
 fn render_live2d_preview_thumbnail(model3_path: &Path, out_png: &Path) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -492,6 +516,26 @@ fn render_live2d_preview_thumbnail(model3_path: &Path, out_png: &Path) -> bool {
     status.is_ok_and(|s| s.success()) && out_png.is_file()
 }
 
+#[cfg(target_os = "linux")]
+fn render_live2d_preview_thumbnail(model3_path: &Path, out_png: &Path) -> bool {
+    let tools = crate::linux::process::resolve_worker_executable();
+    if !tools.is_file() {
+        return false;
+    }
+    let status = std::process::Command::new(tools)
+        .arg("render-live2d")
+        .arg(model3_path)
+        .arg("--out")
+        .arg(out_png)
+        .args(["--width", "640", "--height", "360", "--time", "0.5"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    status.is_ok_and(|s| s.success()) && out_png.is_file()
+}
+
+#[cfg(windows)]
 fn locate_frame_tools_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
