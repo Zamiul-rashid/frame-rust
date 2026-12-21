@@ -13,6 +13,7 @@
 //! bus name's owner: when the extension comes back (disabled and enabled again, or the shell
 //! restarted) it checks `Version` and calls `Register()` again, so the extension re-adopts the
 //! windows that are already mapped; when it goes away the loss is logged once, and the host
+//! removes its windows if the absence lasts (see [`ShellBackend::absent_for`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -414,6 +415,10 @@ impl ShellBackend for GnomeShellBackend {
         self.window_state.state()
     }
 
+    fn absent_for(&self) -> Option<Duration> {
+        self.window_state.absent_for()
+    }
+
     fn window_state_pending(&self) -> bool {
         self.window_state.changed.load(Ordering::Acquire)
     }
@@ -621,8 +626,8 @@ pub(crate) fn connect_gnome_backend() -> Result<GnomeShellBackend> {
                     match tracker.observe(owner.is_some()) {
                         OwnerAction::Ignore => {}
                         OwnerAction::WarnGone => tracing::warn!(
-                            "the GNOME Shell extension left the bus; wallpaper windows show as \
-                             normal windows until it returns"
+                            "the GNOME Shell extension left the bus; the wallpaper is hidden \
+                             until it returns"
                         ),
                         OwnerAction::Reregister => {
                             let attached = retry(&stop, || {
@@ -867,6 +872,25 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         drop_in_time(backend);
         control("unmute");
+    }
+
+    /// Manual check: unanswered calls are retried until the state is back.
+    #[test]
+    #[ignore = "needs a private D-Bus session with the flaky mock (see linux/scripts/run-dbus-tests.sh)"]
+    fn an_unanswered_call_is_retried() {
+        let backend = connect_gnome_backend().expect("connect");
+        assert!(locked(&backend));
+        control("mute");
+        control("gone");
+        wait_until("state cleared", CALL_TIMEOUT, || {
+            backend.window_state().is_none() && backend.absent_for().is_some()
+        });
+        control("back");
+        std::thread::sleep(CALL_TIMEOUT + Duration::from_millis(100));
+        control("unmute");
+        wait_until("state restored", CALL_TIMEOUT * 2, || locked(&backend));
+        assert_eq!(backend.absent_for(), None);
+        drop_in_time(backend);
     }
 
     /// Manual check: the extension vanishes in the middle of a call, and comes back.

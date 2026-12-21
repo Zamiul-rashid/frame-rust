@@ -40,6 +40,11 @@ const EVENT_WAIT_SLICE: Duration = Duration::from_millis(8);
 /// Longer sleep while every monitor is paused; it bounds the wake-up delay and the idle cost.
 const PAUSED_WAIT_SLICE: Duration = Duration::from_millis(50);
 
+/// How long the shell extension may be gone before the wallpaper is hidden. Without it the
+/// windows are ordinary windows that cover the desktop; a shell reloading its extensions (at a
+/// screen lock) is back within milliseconds.
+const ABSENCE_GRACE: Duration = Duration::from_secs(1);
+
 /// Multi-monitor Wayland desktop host owning one wallpaper window per monitor.
 pub struct DesktopHost {
     config: DesktopHostConfig,
@@ -62,6 +67,8 @@ pub struct DesktopHost {
     foreground_names: Option<(AppIdentity, Vec<String>)>,
     system: SystemWatch,
     connection_dead: bool,
+    /// The windows were removed because the shell backend has been absent.
+    hidden: bool,
     backend: Box<dyn ShellBackend>,
     // The Wayland objects come last so they are dropped after the windows.
     queue: EventQueue<WaylandState>,
@@ -148,6 +155,7 @@ impl DesktopHost {
             last_cursor: None,
             last_cursor_report: None,
             connection_dead: false,
+            hidden: false,
             backend,
             queue,
             state,
@@ -219,7 +227,7 @@ impl DesktopHost {
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
         let all_paused =
             !self.pause_states.is_empty() && self.pause_states.values().all(|r| r.is_paused());
-        let slice = if all_paused {
+        let slice = if all_paused || self.hidden {
             PAUSED_WAIT_SLICE
         } else {
             EVENT_WAIT_SLICE
@@ -257,6 +265,11 @@ impl DesktopHost {
     /// re-evaluated from cached signals when one changed, the topology changed or
     /// `check_pause_now` is set; no IPC happens here.
     ///
+    /// **Extension gone:** once the backend has been absent for one second, every monitor is
+    /// reported in `topology_diff.removed` (so the caller drops its renderers and the windows are
+    /// destroyed), and in `topology_diff.added` again when the backend is back. A window cannot
+    /// just be unmapped, since the renderers would go on presenting to it.
+    ///
     /// # Errors
     ///
     /// Window creation for a newly connected output can fail; a dead connection is reported as
@@ -293,7 +306,18 @@ impl DesktopHost {
         let layout_changed = self.backend.take_layout_changed();
         let layer_closed = self.backend.kind() == BackendKind::WlrLayerShell
             && self.windows.iter().any(WallpaperWindow::close_requested);
-        if !self.connection_dead && (outputs_changed || layout_changed || layer_closed) {
+        let hide = self
+            .backend
+            .absent_for()
+            .is_some_and(|gone| gone >= ABSENCE_GRACE);
+        let visibility_changed = hide != self.hidden;
+        self.hidden = hide;
+        if visibility_changed {
+            tracing::info!(hidden = hide, "wallpaper visibility changed with the shell");
+        }
+        if !self.connection_dead
+            && (outputs_changed || layout_changed || layer_closed || visibility_changed)
+        {
             out.topology_diff = self.reconcile(layout_changed)?;
         }
         // Waiting for a new layer surface can dispatch close events for other
@@ -322,9 +346,16 @@ impl DesktopHost {
     /// Re-reads outputs and the extension layout, creates windows for added monitors, drops
     /// windows of removed ones, and refreshes updated ones in place.
     fn reconcile(&mut self, layout_changed: bool) -> Result<MonitorTopologyDiff> {
-        let layout = layout_or_empty(self.backend.as_ref());
+        let layout = if self.hidden {
+            Vec::new()
+        } else {
+            layout_or_empty(self.backend.as_ref())
+        };
         let mut current = monitors_from_state(&self.state);
         apply_primary(&mut current, &layout);
+        if self.hidden {
+            current.clear();
+        }
         if self.backend.kind() == BackendKind::WlrLayerShell {
             // A close can precede registry removal. Retire just that output, and do
             // not recreate a surface the compositor closed while its global is live.

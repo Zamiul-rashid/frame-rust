@@ -3,6 +3,8 @@
 //! [`select_backend`] is a pure decision from what the compositor advertises and
 //! `XDG_CURRENT_DESKTOP`. [`ShellBackend`] hides the chosen mechanism from the desktop host.
 
+use std::time::Duration;
+
 use super::signals::ShellState;
 use super::{gnome, layer_shell::LayerShellBackend};
 use crate::{DesktopHostError, Result};
@@ -56,6 +58,12 @@ pub(crate) trait ShellBackend: Send {
     /// Returns the latest cursor report `(x, y, monitor_index)` in logical stage coordinates,
     /// or `None` before the first report or when the backend cannot track the cursor.
     fn latest_cursor(&self) -> Option<(i32, i32, i32)>;
+
+    /// Returns how long the compositor side has been unable to place wallpaper windows (the
+    /// GNOME extension left and is not registered with again), or `None` while it can.
+    fn absent_for(&self) -> Option<Duration> {
+        None
+    }
 
     /// Returns the latest window state, or `None` when this backend does not report it.
     fn window_state(&self) -> Option<ShellState> {
