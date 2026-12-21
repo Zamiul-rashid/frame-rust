@@ -124,6 +124,10 @@ pub fn enable_per_monitor_dpi_awareness() -> bool {
     false
 }
 
+/// No-op: working-set trimming is a Windows memory-manager hint and the WebKit children
+/// manage their own memory.
+pub fn trim_webview_children_working_sets() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

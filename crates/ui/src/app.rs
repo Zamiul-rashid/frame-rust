@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,13 +20,14 @@ use frame_scene::{
     AppSettings, YouTubeQuality, is_single_wallpaper_project_dir, normalize_wallpaper_key,
     scan_wallpaper_library,
 };
+#[cfg(windows)]
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
+#[cfg(windows)]
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
-use wry::{
-    DragDropEvent, MemoryUsageLevel, Rect, Theme, WebContext, WebView, WebViewBuilder,
-    WebViewBuilderExtWindows, WebViewExtWindows,
-};
+use wry::{DragDropEvent, Rect, Theme, WebContext, WebView, WebViewBuilder};
+#[cfg(windows)]
+use wry::{MemoryUsageLevel, WebViewBuilderExtWindows, WebViewExtWindows};
 
 use crate::catalog::{install_catalog_wallpaper, list_free_catalog};
 use crate::hotkeys::{GlobalHotkeys, HotkeyAction};
@@ -35,9 +37,11 @@ use crate::ipc::{
     UiRequest, UiSettingsDto, UiStateSnapshot, UiToast, UiWallpaperItem, build_library_items,
     build_monitor_items, is_managed_deletable_path, resolve_existing_dir,
 };
-use crate::protocol::{
-    PreviewRegistry, TRAY_LOGO_PNG, UI_ENTRY_URL, UI_PROTOCOL_SCHEME, serve_ui_request,
-};
+#[cfg(target_os = "linux")]
+use crate::protocol::is_trusted_ui_url;
+#[cfg(windows)]
+use crate::protocol::serve_ui_request;
+use crate::protocol::{PreviewRegistry, TRAY_LOGO_PNG, UI_ENTRY_URL, UI_PROTOCOL_SCHEME};
 use crate::sources::{
     ExternalDownloadProgress, ExternalSourcePageResult, download_external_wallpaper_with_progress,
     fetch_external_source_page,
@@ -46,6 +50,10 @@ use crate::supervisor::WallpaperSupervisor;
 use crate::updater::{
     CURRENT_VERSION, UpdateCheckResult, UpdateDownloadProgress, check_for_updates,
     download_msi_with_progress, is_portable_install, launch_detached_msi_upgrade,
+};
+#[cfg(target_os = "linux")]
+use crate::window::{
+    ComApartmentGuard, MemoryUsageLevel, WebViewBuilderCompat as _, WebViewCompat as _,
 };
 use crate::window::{
     UiWindow, WindowSyncEvent, WindowsAccentPalette, pick_folder_dialog,
@@ -92,10 +100,12 @@ impl Default for UiAppConfig {
 /// RAII OLE STA apartment guard required by WebView2 and native Win32 OLE Drag & Drop
 /// (`RegisterDragDrop` inside `wry`'s `with_drag_drop_handler` requires `OleInitialize`,
 /// not plain `CoInitializeEx`, or drag-and-drop silently fails with `E_OUTOFMEMORY`).
+#[cfg(windows)]
 struct ComApartmentGuard {
     uninit: bool,
 }
 
+#[cfg(windows)]
 impl ComApartmentGuard {
     fn init_sta() -> Self {
         // SAFETY: Initializing single-threaded OLE/COM apartment on the UI thread.
@@ -104,6 +114,7 @@ impl ComApartmentGuard {
     }
 }
 
+#[cfg(windows)]
 impl Drop for ComApartmentGuard {
     fn drop(&mut self) {
         if self.uninit {
@@ -132,6 +143,16 @@ struct UiSession {
     drag_dirty: Arc<AtomicBool>,
 }
 
+#[cfg(target_os = "linux")]
+fn ui_webview_data_dir() -> PathBuf {
+    let base = frame_scene::linux_paths::cache_home().unwrap_or_else(|| {
+        tracing::warn!("HOME is not set; keeping web view data under the temporary directory");
+        std::env::temp_dir()
+    });
+    base.join("frame-rust").join("ui-webview")
+}
+
+#[cfg(windows)]
 fn ui_webview_data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -194,11 +215,6 @@ impl UiSession {
             .with_theme(Theme::Dark)
             .with_https_scheme(true)
             .with_additional_browser_args(ui_browser_args)
-            .with_custom_protocol(UI_PROTOCOL_SCHEME.to_string(), move |_id, req| {
-                let language_guard = language.read().ok();
-                let language_code = language_guard.as_ref().map_or("en", |guard| guard.as_str());
-                serve_ui_request(&previews, language_code, &req)
-            })
             .with_drag_drop_handler(move |ev| {
                 match ev {
                     DragDropEvent::Enter { .. } => {
@@ -228,6 +244,10 @@ impl UiSession {
             })
             .with_ipc_handler(
                 move |req| match serde_json::from_str::<UiRequest>(req.body()) {
+                    #[cfg(target_os = "linux")]
+                    _ if !is_trusted_ui_url(&req.uri().to_string()) => {
+                        tracing::warn!("ignoring UI IPC from an untrusted page");
+                    }
                     Ok(parsed) => {
                         if let Ok(mut guard) = ipc_inbox.lock() {
                             guard.push(parsed);
@@ -238,9 +258,36 @@ impl UiSession {
                     }
                 },
             )
-            .with_url(UI_ENTRY_URL)
-            .build_as_child(&window)
-            .map_err(|e| format!("failed to initialize WebView2 UI: {e}"))?;
+            .with_url(UI_ENTRY_URL);
+
+        #[cfg(windows)]
+        let webview =
+            webview.with_custom_protocol(UI_PROTOCOL_SCHEME.to_string(), move |_id, req| {
+                let language_guard = language.read().ok();
+                let language_code = language_guard.as_ref().map_or("en", |guard| guard.as_str());
+                serve_ui_request(&previews, language_code, &req)
+            });
+        // Served off the GTK thread: an uncached thumbnail can take seconds.
+        #[cfg(target_os = "linux")]
+        let webview = webview
+            .with_asynchronous_custom_protocol(
+                UI_PROTOCOL_SCHEME.to_string(),
+                move |_id, req, responder| {
+                    let code = language
+                        .read()
+                        .ok()
+                        .map_or_else(|| "en".to_string(), |guard| guard.clone());
+                    crate::window::serve_ui_request_async(previews.clone(), code, req, responder);
+                },
+            )
+            .with_navigation_handler(|url| is_trusted_ui_url(&url))
+            .with_clipboard(true);
+
+        #[cfg(windows)]
+        let webview = webview.build_as_child(&window);
+        #[cfg(target_os = "linux")]
+        let webview = window.build_webview(webview);
+        let webview = webview.map_err(|e| format!("failed to initialize WebView2 UI: {e}"))?;
 
         let webview = Rc::new(webview);
         let wv_resize = Rc::clone(&webview);
@@ -485,6 +532,7 @@ pub struct UiApp {
     _com: ComApartmentGuard,
 }
 
+#[cfg(windows)]
 fn language_from_windows_lang_id(lang_id: u16) -> &'static str {
     match lang_id & 0x03ff {
         0x0004 => "zh-CN",
@@ -493,6 +541,34 @@ fn language_from_windows_lang_id(lang_id: u16) -> &'static str {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn detect_system_language() -> &'static str {
+    language_from_locale(|name| std::env::var(name).ok())
+}
+
+/// UI language from the gettext variables: `LANGUAGE` (a priority list) unless the locale is
+/// `C`, then `LC_ALL`, `LC_MESSAGES`, `LANG`.
+#[cfg(target_os = "linux")]
+fn language_from_locale(var: impl Fn(&str) -> Option<String>) -> &'static str {
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|name| var(name).filter(|v| !v.is_empty()))
+        .unwrap_or_default();
+    let preferred = var("LANGUAGE")
+        .filter(|v| !v.is_empty() && locale != "C" && locale != "POSIX")
+        .unwrap_or(locale);
+    for entry in preferred.split(':') {
+        match entry.split(['_', '.', '@', '-']).next() {
+            Some("zh") => return "zh-CN",
+            Some("tr") => return "tr",
+            Some("en" | "C" | "POSIX") => return "en",
+            _ => {}
+        }
+    }
+    "en"
+}
+
+#[cfg(windows)]
 fn detect_system_language() -> &'static str {
     // SAFETY: `GetUserDefaultUILanguage` reads the current user's configured UI language.
     let lang_id = unsafe { GetUserDefaultUILanguage() };
@@ -705,7 +781,18 @@ impl UiApp {
                 session.reconcile_window_state();
                 session.flush_drag_indicator();
                 if session.window.take_close_requested() {
-                    if self.settings.close_to_tray && self.tray.is_some() {
+                    #[cfg(windows)]
+                    let tray_reachable = self.tray.is_some();
+                    // A second launch brings the window back when no panel shows the icon.
+                    #[cfg(target_os = "linux")]
+                    let tray_reachable = self.tray.as_ref().is_some_and(|tray| {
+                        let has_host = tray.has_host();
+                        if !has_host && self.single_instance.is_some() {
+                            tracing::info!("no tray host; launch frame-rust again to reopen");
+                        }
+                        has_host || self.single_instance.is_some()
+                    });
+                    if self.settings.close_to_tray && tray_reachable {
                         tracing::info!("closing UI window to system tray (0 MB UI RAM)");
                         self.session = None;
                         trim_process_working_set();
@@ -2785,11 +2872,21 @@ impl UiApp {
             UiRequest::OpenLogsFolder => {
                 let dir = crate::logs_dir();
                 let _ = std::fs::create_dir_all(&dir);
+                #[cfg(windows)]
                 let _ = Command::new("explorer.exe").arg(&dir).spawn();
+                #[cfg(target_os = "linux")]
+                if let Err(err) = crate::linux::open::show_in_folder(&dir) {
+                    tracing::warn!("could not open the folder: {err}");
+                }
             }
             UiRequest::OpenFolder { path } => {
                 if let Some(dir) = resolve_existing_dir(&path) {
+                    #[cfg(windows)]
                     let _ = Command::new("explorer.exe").arg(dir).spawn();
+                    #[cfg(target_os = "linux")]
+                    if let Err(err) = crate::linux::open::show_in_folder(&dir) {
+                        tracing::warn!("could not open the folder: {err}");
+                    }
                 } else {
                     self.push_state_to_ui(Some(UiToast {
                         kind: "error".into(),
@@ -2971,6 +3068,22 @@ fn shuffle_start_index(ticks_100ns: u64, nonce: u64) -> usize {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn locale_variables_pick_a_supported_language() {
+        let of = |pairs: &'static [(&str, &str)]| {
+            language_from_locale(|n| pairs.iter().find(|p| p.0 == n).map(|p| p.1.to_string()))
+        };
+        assert_eq!(of(&[("LANG", "tr_TR.UTF-8")]), "tr");
+        assert_eq!(
+            of(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "de:zh_CN")]),
+            "zh-CN"
+        );
+        assert_eq!(of(&[("LC_ALL", "C"), ("LANGUAGE", "tr")]), "en");
+        assert_eq!(of(&[("LANG", "fr_FR.UTF-8")]), "en");
+    }
+
+    #[cfg(windows)]
     #[test]
     fn windows_ui_language_detection_uses_supported_languages_and_falls_back_to_english() {
         assert_eq!(language_from_windows_lang_id(0x0804), "zh-CN"); // Chinese (PRC)

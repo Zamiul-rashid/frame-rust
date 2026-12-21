@@ -3,7 +3,7 @@
 //! property inspector, multi-monitor display map, system tray integration, and an
 //! isolated background wallpaper worker supervisor.
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod app;
 pub mod archive;
 #[cfg(any(windows, target_os = "linux"))]
@@ -61,7 +61,7 @@ pub fn logs_dir() -> std::path::PathBuf {
     base.join("frame-rust").join("logs")
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use app::{UiApp, UiAppConfig};
 #[cfg(any(windows, target_os = "linux"))]
 pub use supervisor::{SupervisorStatus, WallpaperSupervisor};
