@@ -1028,9 +1028,13 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     if ready_event.is_some() {
         host.reveal_windows();
     }
+    #[cfg(windows)]
     if let Some(ev) = ready_event.as_deref() {
         frame_desktop_host::signal_named_event(ev);
     }
+    // Linux windows map with their first frame, so the ready event waits for it.
+    #[cfg(target_os = "linux")]
+    let mut first_frame = linux::FirstFrameGate::new(ready_event.clone());
     frame_desktop_host::lower_process_priority_below_normal();
 
     let mut other_audio_mon = watch_other_audio.then(OtherAudioMonitor::start);
@@ -1095,6 +1099,8 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
             .as_ref()
             .is_some_and(OtherAudioMonitor::is_other_app_playing);
         let eff_muted = muted || events.app_rule_mute || other_audio_active;
+        #[cfg(target_os = "linux")]
+        first_frame.poll(&players)?;
         for (name, player) in &mut players {
             let _ = player.drain_events();
             let should_pause = events.pause_states.get(name).is_some_and(|r| r.is_paused());
@@ -1132,6 +1138,8 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         // Video decoding/presentation runs on mpv's own GPU thread; host thread sleeps
         // cleanly in the OS kernel with ~0.0% CPU usage!
         host.wait_for_events(500);
+        #[cfg(target_os = "linux")]
+        host.wait_for_events(if first_frame.pending() { 20 } else { 500 });
     }
 
     if let Some(ref mut mon) = other_audio_mon {

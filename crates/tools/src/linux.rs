@@ -44,6 +44,70 @@ fn unknown_monitor_message(name: &str, available: &[&str]) -> String {
     format!("unknown monitor `{name}` (connected monitors: {list})")
 }
 
+/// The ready event is sent after this long even without a frame, so a slow source cannot keep the
+/// previous wallpaper worker alive until the UI's own deadline.
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Holds back `--ready-event` of `run-video` until the first frame is on screen.
+pub(crate) struct FirstFrameGate {
+    event: Option<String>,
+    started: Instant,
+    presented: bool,
+}
+
+impl FirstFrameGate {
+    /// Creates a gate that signals `event` (if any) once every player presented a frame.
+    pub(crate) fn new(event: Option<String>) -> Self {
+        Self {
+            event,
+            started: Instant::now(),
+            presented: false,
+        }
+    }
+
+    /// Returns `true` while the caller should keep polling at a short interval.
+    #[must_use]
+    pub(crate) fn pending(&self) -> bool {
+        !self.presented && self.started.elapsed() < FIRST_FRAME_TIMEOUT
+    }
+
+    /// Checks the players and signals the event when the first frame is up, or after
+    /// [`FIRST_FRAME_TIMEOUT`] without one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when libmpv reports before the first frame that it could not play the media.
+    pub(crate) fn poll(&mut self, players: &HashMap<String, VideoPlayer>) -> Result<(), String> {
+        if self.presented {
+            return Ok(());
+        }
+        for player in players.values() {
+            for event in player.drain_events_detailed() {
+                if let MpvEventKind::EndFile { reason, error } = event
+                    && reason == MPV_END_FILE_REASON_ERROR
+                {
+                    return Err(format!("libmpv could not play the media (code {error})"));
+                }
+            }
+        }
+        self.presented = all_presented(players);
+        if (self.presented || self.started.elapsed() >= FIRST_FRAME_TIMEOUT)
+            && let Some(event) = self.event.take()
+        {
+            if !self.presented {
+                tracing::warn!("no video frame after 8 s; signaling ready anyway");
+            }
+            frame_desktop_host::signal_named_event(&event);
+        }
+        Ok(())
+    }
+}
+
+/// Returns `true` once every player (at least one) has put a video frame on screen.
+pub(crate) fn all_presented(players: &HashMap<String, VideoPlayer>) -> bool {
+    !players.is_empty() && players.values().all(VideoPlayer::first_frame_presented)
+}
+
 /// Set just before the final error line is printed, so no later log line can follow it.
 static LOG_MUTED: AtomicBool = AtomicBool::new(false);
 

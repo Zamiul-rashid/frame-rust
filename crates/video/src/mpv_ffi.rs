@@ -171,6 +171,8 @@ pub mod render_param {
     pub const FLIP_Y: c_int = 4;
     /// `MPV_RENDER_PARAM_WL_DISPLAY`: `struct wl_display*`.
     pub const WL_DISPLAY: c_int = 9;
+    /// `MPV_RENDER_PARAM_NEXT_FRAME_INFO`: `mpv_render_frame_info*`, for `get_info`.
+    pub const NEXT_FRAME_INFO: c_int = 11;
     /// `MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME`: `int*`.
     pub const BLOCK_FOR_TARGET_TIME: c_int = 12;
     /// `MPV_RENDER_PARAM_SW_SIZE`: `int[2]` (width, height).
@@ -268,6 +270,8 @@ pub struct RenderApi {
     pub update: unsafe extern "C" fn(*mut RawRenderContext) -> u64,
     /// `mpv_render_context_render`.
     pub render: unsafe extern "C" fn(*mut RawRenderContext, *mut MpvRenderParam) -> c_int,
+    /// `mpv_render_context_get_info` (the parameter is passed by value).
+    pub get_info: unsafe extern "C" fn(*mut RawRenderContext, MpvRenderParam) -> c_int,
     /// `mpv_render_context_free`.
     pub free: unsafe extern "C" fn(*mut RawRenderContext),
 }
@@ -512,6 +516,7 @@ fn load_render_api(lib: &Library) -> Option<RenderApi> {
             set_update_callback: load_sym(lib, b"mpv_render_context_set_update_callback\0").ok()?,
             update: load_sym(lib, b"mpv_render_context_update\0").ok()?,
             render: load_sym(lib, b"mpv_render_context_render\0").ok()?,
+            get_info: load_sym(lib, b"mpv_render_context_get_info\0").ok()?,
             free: load_sym(lib, b"mpv_render_context_free\0").ok()?,
         })
     }

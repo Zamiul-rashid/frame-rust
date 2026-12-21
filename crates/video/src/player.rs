@@ -234,6 +234,16 @@ impl VideoPlayer {
         }
     }
 
+    /// Returns `true` once the first video frame has been swapped into the Wayland window, which
+    /// is when the window becomes visible with picture content.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn first_frame_presented(&self) -> bool {
+        self.render
+            .as_ref()
+            .is_some_and(crate::linux::RenderThread::first_frame_presented)
+    }
+
     /// Returns `true` once a stream connection was refused because its TLS certificate could not
     /// be verified. Updated while events are drained.
     ///
