@@ -122,7 +122,7 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
         start_hidden: ready_event.is_some(),
         span_all_monitors: span_all,
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| crate::host_error(e, parse_str_flag(flag_args, "--monitor")))?;
 
     let muted = has_flag(flag_args, "--mute") || synthetic;
     let render_scale_percent = saved_settings.render_scale_percent;
