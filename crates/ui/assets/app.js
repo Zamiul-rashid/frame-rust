@@ -114,9 +114,12 @@
     const root = document.documentElement;
     if (platform !== "linux" || root.dataset.platform === "linux") return;
     root.dataset.platform = "linux";
-    // Loose GIF files are their own library type; without it they are counted but filtered out.
-    LIB_TYPES.push("GIF");
-    state.libFilters.types.add("GIF");
+    // Still images (played through libmpv) and loose GIF files are library types of their own;
+    // without them they are counted but filtered out.
+    for (const type of ["GIF", "Image"]) {
+      LIB_TYPES.push(type);
+      state.libFilters.types.add(type);
+    }
     buildFilterDrawers();
     for (const chip of document.querySelectorAll("#app-rule-chips .quick-chip")) {
       // OBS is `obs64.exe` on Windows but `obs` here.
@@ -126,10 +129,6 @@
     for (const el of document.querySelectorAll("[data-linux-only]")) el.hidden = false;
     // Spanning one wallpaper across monitors is not supported on Linux yet.
     for (const el of document.querySelectorAll('[data-display-mode="span"]')) el.hidden = true;
-    // Image wallpapers play through libmpv on Linux.
-    LIB_TYPES.push("Image");
-    state.libFilters.types.add("Image");
-    buildFilterDrawers();
     const cmd = document.querySelector(".yt-cmd-chip");
     if (cmd) cmd.textContent = "pipx install yt-dlp";
     captureI18nDefaults();
@@ -1712,12 +1711,10 @@
     }
   }
 
-  /** The type checkbox an item belongs to; Linux also lists still images and GIFs. */
+  /** The type checkbox an item belongs to; project files do not agree on the letter case. */
   function filterType(type) {
-    if (document.documentElement.dataset.platform === "linux" && /^(image|gif)$/i.test(type)) {
-      return "Image";
-    }
-    return type;
+    const wanted = String(type).toLowerCase();
+    return LIB_TYPES.find((known) => known.toLowerCase() === wanted) || type;
   }
 
   function getFilteredLibrary() {
