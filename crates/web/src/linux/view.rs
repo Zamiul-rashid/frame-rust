@@ -171,6 +171,14 @@ fn parse_ipc_message(body: &str) -> Vec<WebIpcMessage> {
     }
 }
 
+/// Returns whether the top-level page may navigate to `uri`: the wallpaper's own `origin` (which
+/// ends in `/`), and any `https://` website when the user allows redirects.
+fn navigation_allowed(uri: &str, origin: &str, allow_redirects: bool) -> bool {
+    uri.starts_with(origin)
+        || uri == "about:blank"
+        || (allow_redirects && uri.starts_with("https://"))
+}
+
 /// Returns the index of the origin closest to `wanted`, within [`MONITOR_MATCH_TOLERANCE`].
 fn closest_origin(wanted: (i32, i32), origins: &[(i32, i32)]) -> Option<usize> {
     let distance = |o: &(i32, i32)| (o.0 - wanted.0).abs().max((o.1 - wanted.1).abs());
@@ -325,6 +333,14 @@ impl WebWallpaperView {
             .build_gtk(&window)
             .map_err(|e| WebError::WebView(e.to_string()))?;
 
+        harden(
+            &webview.webview(),
+            &config,
+            origin,
+            assets.entry_url(&config.entry_file),
+            target.allow_web_redirects,
+            Arc::clone(&page),
+        );
         webview
             .load_url(&assets.entry_url(&config.entry_file))
             .map_err(|e| WebError::WebView(e.to_string()))?;
@@ -650,6 +666,92 @@ impl Drop for WebWallpaperView {
     }
 }
 
+/// Applies the wallpaper security policy and rendering settings to a new web view.
+fn harden(
+    view: &webkit2gtk::WebView,
+    config: &WebWallpaperConfig,
+    origin: String,
+    entry_url: String,
+    allow_redirects: bool,
+    page: Arc<PageState>,
+) {
+    if let Some(settings) = WebViewExt::settings(view) {
+        settings.set_allow_file_access_from_file_urls(false);
+        settings.set_allow_universal_access_from_file_urls(false);
+        settings.set_javascript_can_open_windows_automatically(false);
+        settings.set_media_playback_requires_user_gesture(false);
+        // `--devtools` also mirrors the page console to stdout.
+        settings.set_enable_write_console_messages_to_stdout(config.devtools);
+        if config.high_perf_gpu {
+            settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Always);
+        }
+    }
+    view.set_is_muted(config.muted);
+    view.connect_permission_request(|_, request| {
+        request.deny();
+        true
+    });
+    view.connect_script_dialog(|_, _| true);
+    if !config.devtools {
+        view.connect_context_menu(|_, _, _, _| true);
+    }
+    // Only the top-level page is restricted; iframes stay free to load. The response decision is
+    // the one hook that says which frame it is for, and it precedes the commit.
+    let policy_origin = origin.clone();
+    view.connect_decide_policy(move |_, decision, kind| {
+        let Some(response) = decision.downcast_ref::<ResponsePolicyDecision>() else {
+            return false;
+        };
+        if kind != PolicyDecisionType::Response || !response.is_main_frame_main_resource() {
+            return false;
+        }
+        let uri = response
+            .response()
+            .and_then(|r| r.uri())
+            .unwrap_or_default();
+        if navigation_allowed(&uri, &policy_origin, allow_redirects) {
+            return false;
+        }
+        tracing::warn!(
+            uri = %uri,
+            allow_redirects,
+            "blocked a web wallpaper from leaving its own pages"
+        );
+        decision.ignore();
+        true
+    });
+    // Keeps the current page instead of WebKit's error page when a load is refused.
+    view.connect_load_failed(|_, _, _uri, error| {
+        // The URI is not logged: the entry URL carries the server's token.
+        tracing::debug!(error = %error, "web wallpaper load failed");
+        true
+    });
+    let home = entry_url.clone();
+    view.connect_load_changed(move |view, event| {
+        let Some(uri) = view.uri() else {
+            return;
+        };
+        // Backstop for documents that have no response to decide on.
+        if event == LoadEvent::Committed && !navigation_allowed(&uri, &origin, allow_redirects) {
+            tracing::warn!(uri = %uri, "a disallowed page was committed; going back");
+            view.load_uri(&home);
+        } else if event == LoadEvent::Finished && uri.starts_with("https://") {
+            // A remote page cannot report over IPC.
+            page.presented.store(true, Ordering::Release);
+        }
+    });
+    let crashes = Rc::new(Cell::new(0u32));
+    view.connect_web_process_terminated(move |view, reason| {
+        use webkit2gtk::WebProcessTerminationReason as Reason;
+        if reason != Reason::TerminatedByApi && crashes.get() < MAX_CRASH_RELOADS {
+            crashes.set(crashes.get() + 1);
+            tracing::warn!(?reason, "web process ended; reloading the wallpaper");
+            // A plain reload of the crashed page comes back empty; authenticate afresh.
+            view.load_uri(&entry_url);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -685,6 +787,33 @@ mod tests {
         assert!(!page.record(r#"{"type":"domReady"}"#));
         assert_eq!(page.dpr_milli.load(Ordering::Acquire), 2000);
         assert!(page.presented.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn redirects_reach_https_only_and_only_when_allowed() {
+        let origin = "http://wa.localhost:4000/";
+        for allow in [false, true] {
+            assert!(navigation_allowed(
+                "http://wa.localhost:4000/a/b.html",
+                origin,
+                allow
+            ));
+            assert!(navigation_allowed("about:blank", origin, allow));
+            assert_eq!(
+                navigation_allowed("https://example.com/", origin, allow),
+                allow
+            );
+            for never in [
+                "http://example.com/",
+                "file:///etc/passwd",
+                "data:text/html,x",
+                "steam://run/1",
+                "http://wa.localhost:40000/",
+                "http://wb.localhost:4000/",
+            ] {
+                assert!(!navigation_allowed(never, origin, allow), "{never}");
+            }
+        }
     }
 
     #[test]
