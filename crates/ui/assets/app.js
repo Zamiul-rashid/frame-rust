@@ -372,6 +372,8 @@
     search: "",
     draftProps: {},
     extraDirsDraft: [],
+    // What the Settings form was last filled with, to tell unsaved edits from saved values.
+    shownSettings: {},
     settingsTab: "quality",
     appRulesDraft: [],
     playlistsDraft: [],
@@ -558,7 +560,11 @@
     }
 
     if (state.settings) {
-      state.extraDirsDraft = [...(state.settings.extraLibraryDirs || [])];
+      const savedDirs = JSON.stringify(state.settings.extraLibraryDirs || []);
+      if (savedDirs !== state.shownSettings.extraDirs) {
+        state.shownSettings.extraDirs = savedDirs;
+        state.extraDirsDraft = JSON.parse(savedDirs);
+      }
       state.appRulesDraft = (state.settings.appRules || []).map((r) => ({ ...r }));
       state.playlistsDraft = (state.settings.playlists || []).map((p) => ({
         id: p.id,
@@ -2569,8 +2575,47 @@
     }
   }
 
+  // These controls save as soon as they change, so they always show the saved value.
+  const INSTANT_SETTINGS = ["set-start-windows", "set-active-playlist"];
+
+  function settingsFields() {
+    return [...document.querySelectorAll('input[id^="set-"], select[id^="set-"]')]
+      .filter((el) => !INSTANT_SETTINGS.includes(el.id));
+  }
+
+  /**
+   * Fills the Settings form without reverting unsaved edits: a state push (an app rule added,
+   * a wallpaper applied) only overwrites a control whose saved value changed.
+   */
   function renderSettings() {
     if (!state.settings) return;
+    const value = (el) => (el.type === "checkbox" ? el.checked : el.value);
+    const shown = state.shownSettings.fields || {};
+    const edited = settingsFields().filter((el) => el.id in shown && value(el) !== shown[el.id])
+      .map((el) => [el, value(el)]);
+    const draft = { ...state.qualityDraft };
+
+    fillSettingsForm();
+
+    const saved = Object.fromEntries(settingsFields().map((el) => [el.id, value(el)]));
+    for (const [el, unsaved] of edited) {
+      if (saved[el.id] !== shown[el.id]) continue;
+      if (el.type === "checkbox") el.checked = unsaved; else el.value = unsaved;
+    }
+    state.shownSettings.fields = saved;
+
+    const savedQuality = JSON.stringify(state.qualityDraft);
+    if (savedQuality === state.shownSettings.quality) state.qualityDraft = draft;
+    state.shownSettings.quality = savedQuality;
+
+    const volume = document.getElementById("set-volume");
+    updateSliderFill(volume);
+    document.getElementById("set-volume-val").textContent = `${volume.value}%`;
+    syncFpsPresetButtons(Number(document.getElementById("set-fps").value));
+    syncQualityPresetButtons();
+  }
+
+  function fillSettingsForm() {
     document.getElementById("settings-config-path").textContent = state.configPath;
     state.qualityDraft.preset = state.settings.qualityPreset || "high";
     state.qualityDraft.renderScalePercent = Number(state.settings.renderScalePercent || 100);
@@ -3708,6 +3753,8 @@
       const weAssets = document.getElementById("set-we-assets").value.trim();
       const matchedPreset = detectMatchingQualityPreset();
       state.inspectorMonitorOverridden = false;
+      // Whatever the backend keeps after sanitizing is what the form should show.
+      state.shownSettings = {};
       post({
         cmd: "saveSettings",
         quality_preset: matchedPreset,
