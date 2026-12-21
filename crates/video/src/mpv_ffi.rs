@@ -171,11 +171,25 @@ pub mod render_param {
     pub const FLIP_Y: c_int = 4;
     /// `MPV_RENDER_PARAM_WL_DISPLAY`: `struct wl_display*`.
     pub const WL_DISPLAY: c_int = 9;
+    /// `MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME`: `int*`.
+    pub const BLOCK_FOR_TARGET_TIME: c_int = 12;
+    /// `MPV_RENDER_PARAM_SW_SIZE`: `int[2]` (width, height).
+    pub const SW_SIZE: c_int = 17;
+    /// `MPV_RENDER_PARAM_SW_FORMAT`: `char*`, e.g. `"rgb0"`.
+    pub const SW_FORMAT: c_int = 18;
+    /// `MPV_RENDER_PARAM_SW_STRIDE`: `size_t*`, bytes per row.
+    pub const SW_STRIDE: c_int = 19;
+    /// `MPV_RENDER_PARAM_SW_POINTER`: first byte of the target image.
+    pub const SW_POINTER: c_int = 20;
 }
 
 /// `MPV_RENDER_API_TYPE_OPENGL` (`"opengl"`), NUL-terminated for C.
 #[cfg(target_os = "linux")]
 pub const RENDER_API_TYPE_OPENGL: &[u8] = b"opengl\0";
+
+/// `MPV_RENDER_API_TYPE_SW` (`"sw"`), NUL-terminated for C.
+#[cfg(target_os = "linux")]
+pub const RENDER_API_TYPE_SW: &[u8] = b"sw\0";
 
 /// `MPV_RENDER_UPDATE_FRAME`: a new video frame must be rendered.
 #[cfg(target_os = "linux")]

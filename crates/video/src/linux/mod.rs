@@ -6,6 +6,7 @@
 
 mod egl;
 mod render;
+mod software;
 
 use std::ffi::c_void;
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 pub(crate) use render::RenderThread;
+pub use software::SoftwareVideo;
 
 use crate::error::{Result, VideoError};
 use crate::mpv_ffi::{MpvHandle, MpvLibrary};
