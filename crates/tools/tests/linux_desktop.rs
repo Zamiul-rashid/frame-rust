@@ -18,15 +18,19 @@ fn fixtures() -> PathBuf {
 }
 
 fn spawn_worker(wallpaper: &Path, ready_event: &str) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_frame-tools"))
+    worker_command(wallpaper, ready_event).spawn().unwrap()
+}
+
+fn worker_command(wallpaper: &Path, ready_event: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_frame-tools"));
+    command
         .arg("run-wallpaper")
         .arg(wallpaper)
         .args(["--no-tray", "--fps", "30", "--volume", "0", "--mute"])
         .args(["--ready-event", ready_event])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap()
+        .stdout(Stdio::null());
+    command
 }
 
 fn wait_ready(event: &NamedEvent, worker: &mut Child) -> Duration {
@@ -163,5 +167,30 @@ fn animated_webp_becomes_ready() {
     );
     let status = terminate(&mut worker);
     assert_eq!(status.code(), Some(0), "{status}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[ignore = "needs the isolated headless GNOME shell and ffmpeg"]
+fn a_saved_monitor_that_is_not_connected_does_not_stop_the_wallpaper() {
+    let dir = scratch("undocked");
+    let image = dir.join("still.png");
+    ffmpeg("testsrc2=size=480x270:duration=1 -frames:v 1", &image);
+    let config = dir.join("settings.json");
+    std::fs::write(&config, r#"{"default_monitor": "\\\\.\\DISPLAY1"}"#).unwrap();
+    let name = format!("u{}", std::process::id());
+    let event = NamedEvent::create(&name).unwrap();
+    let mut worker = worker_command(&image, &name)
+        .arg("--config")
+        .arg(&config)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_ready(&event, &mut worker);
+    let status = terminate(&mut worker);
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut worker.stderr.take().unwrap(), &mut log).unwrap();
+    assert_eq!(status.code(), Some(0), "{status}: {log}");
+    assert!(log.contains("is not connected"), "{log}");
     let _ = std::fs::remove_dir_all(dir);
 }

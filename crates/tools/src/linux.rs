@@ -44,6 +44,32 @@ pub(crate) fn host_error(err: &DesktopHostError, target: Option<&str>) -> String
     err.to_string()
 }
 
+/// Whether the monitor saved as the default in the settings can be targeted.
+///
+/// An undocked laptop, or settings written on Windows, name a monitor that is not connected.
+/// `run-wallpaper` then covers the connected monitors instead of failing; an explicit
+/// `--monitor` still fails through [`host_error`].
+pub(crate) fn saved_monitor_usable(name: &str) -> bool {
+    let Ok(monitors) = enumerate_monitors() else {
+        return true;
+    };
+    let names: Vec<&str> = monitors.iter().map(|m| m.device_name.as_str()).collect();
+    let usable = monitor_listed(name, &names);
+    if !usable {
+        tracing::warn!(
+            saved = name,
+            connected = names.join(", "),
+            "the saved default monitor is not connected; showing the wallpaper on all monitors"
+        );
+    }
+    usable
+}
+
+/// `true` when `name` is connected, or when there is no monitor to fall back to.
+fn monitor_listed(name: &str, available: &[&str]) -> bool {
+    available.is_empty() || available.contains(&name)
+}
+
 fn unknown_monitor_message(name: &str, available: &[&str]) -> String {
     let list = if available.is_empty() {
         "none".to_string()
@@ -490,6 +516,14 @@ mod tests {
     use std::io::{BufRead, BufReader};
 
     use super::*;
+
+    #[test]
+    fn a_saved_monitor_that_is_gone_is_not_targeted() {
+        assert!(monitor_listed("eDP-1", &["eDP-1", "HDMI-A-1"]));
+        assert!(!monitor_listed("HDMI-A-1", &["eDP-1"]));
+        assert!(!monitor_listed(r"\\.\DISPLAY1", &["eDP-1"]));
+        assert!(monitor_listed("eDP-1", &[]));
+    }
 
     #[test]
     fn only_animated_webp_is_recognized() {

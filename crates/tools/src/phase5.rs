@@ -292,6 +292,15 @@ pub(crate) fn cmd_run_app(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+use crate::linux::saved_monitor_usable;
+
+/// Windows targets the monitor saved in the settings as it is.
+#[cfg(windows)]
+fn saved_monitor_usable(_name: &str) -> bool {
+    true
+}
+
 /// `frame-tools run-wallpaper [id-or-title-or-path] [--fps N] [--volume 0..100] [--mute] [--save] [--no-tray] [--seconds N]`
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn cmd_run_wallpaper(args: &[String]) -> Result<(), String> {
@@ -362,6 +371,7 @@ pub(crate) fn cmd_run_wallpaper(args: &[String]) -> Result<(), String> {
         && !has_flag(flag_args, "--span")
         && settings.display_mode != "span"
         && default_mon != "default"
+        && saved_monitor_usable(&default_mon)
     {
         fwd.push("--monitor".into());
         fwd.push(default_mon);
