@@ -13,6 +13,7 @@ mod gnome;
 mod host;
 mod layer_shell;
 mod monitor;
+mod process;
 mod unsupported;
 mod wayland;
 mod window;
@@ -25,6 +26,10 @@ use crate::{DesktopHostError, Result};
 pub use event::{NamedEvent, signal_named_event};
 pub use host::DesktopHost;
 pub use monitor::enumerate_monitors;
+pub use process::{
+    lower_process_priority_below_normal, lower_process_tree_priority_below_normal,
+    trim_process_tree_working_sets, trim_process_working_set,
+};
 pub use unsupported::{EmbeddedAppWallpaper, Synthetic24h2Host, SystemTrayIcon};
 pub use window::WallpaperWindow;
 
@@ -112,18 +117,6 @@ pub fn poll_left_mouse_button() -> (bool, bool) {
 pub fn enable_per_monitor_dpi_awareness() -> bool {
     false
 }
-
-/// No-op: working-set trimming is a Windows memory-manager hint.
-pub fn trim_process_working_set() {}
-
-/// No-op: working-set trimming is a Windows memory-manager hint.
-pub fn trim_process_tree_working_sets() {}
-
-/// No-op: priority lowering is decided in a later slice.
-pub fn lower_process_priority_below_normal() {}
-
-/// No-op: priority lowering is decided in a later slice.
-pub fn lower_process_tree_priority_below_normal() {}
 
 #[cfg(test)]
 mod tests {
