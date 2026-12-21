@@ -597,5 +597,7 @@
   "yt.upToRes": "En fazla {height}p",
   "yt.urlLabel": "YouTube Video Bağlantısı",
   "yt.urlPlaceholder": "https://www.youtube.com/watch?v=...  veya  https://youtu.be/...",
-  "yt.working": "Çalışıyor…"
+  "yt.working": "Çalışıyor…",
+  "linux.toast.autostartEnabled": "Oturum açılışında başlatma açıldı",
+  "linux.toast.autostartDisabled": "Oturum açılışında başlatma kapatıldı"
 }

@@ -542,5 +542,7 @@
   "workshop.subscribeSteam": "在 Steam 中订阅",
   "workshop.subscribers": "{count} 订阅",
   "workshop.subscribersPlaceholder": "0 订阅",
-  "workshop.title": "Steam 创意工坊"
+  "workshop.title": "Steam 创意工坊",
+  "linux.toast.autostartEnabled": "已开启登录时启动",
+  "linux.toast.autostartDisabled": "已关闭登录时启动"
 }

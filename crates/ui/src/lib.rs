@@ -11,7 +11,6 @@ pub mod autostart;
 pub mod catalog;
 #[cfg(windows)]
 pub mod hotkeys;
-#[cfg(windows)]
 pub mod i18n;
 #[cfg(windows)]
 pub mod instance;
