@@ -290,6 +290,38 @@ impl AppSettings {
         Ok(parsed)
     }
 
+    /// Like [`Self::load_or_default`], but a file whose contents cannot be parsed (damaged or
+    /// empty) is renamed to `<name>.bad` (`.bad.1`, ... if taken) and the defaults are
+    /// returned together with that backup path.
+    ///
+    /// A file that cannot be read, or cannot be moved aside, is left untouched and is an
+    /// error.
+    pub fn load_or_recover(path: &Path) -> Result<(Self, Option<PathBuf>), String> {
+        if !path.is_file() {
+            return Ok((Self::default(), None));
+        }
+        let raw = fs::read(path)
+            .map_err(|e| format!("failed to read settings `{}`: {e}", path.display()))?;
+        // Some editors prepend a UTF-8 byte order mark.
+        let json = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw);
+        match serde_json::from_slice::<Self>(json) {
+            Ok(mut parsed) => {
+                parsed.sanitize();
+                Ok((parsed, None))
+            }
+            Err(err) => {
+                let backup = unused_backup_path(path);
+                fs::rename(path, &backup).map_err(|e| {
+                    format!(
+                        "failed to parse settings `{}` ({err}) and to move it aside: {e}",
+                        path.display()
+                    )
+                })?;
+                Ok((Self::default(), Some(backup)))
+            }
+        }
+    }
+
     /// Serializes these settings as pretty-printed JSON.
     pub fn to_pretty_json(&self) -> Result<String, String> {
         serde_json::to_string_pretty(self).map_err(|e| format!("failed to serialize settings: {e}"))
@@ -618,6 +650,21 @@ fn normalize_alignment(raw: &str) -> String {
     }
 }
 
+/// First of `<path>.bad`, `<path>.bad.1`, ... that nothing exists at.
+fn unused_backup_path(path: &Path) -> PathBuf {
+    let mut base = path.as_os_str().to_os_string();
+    base.push(".bad");
+    let mut candidate = PathBuf::from(&base);
+    let mut n = 0u32;
+    while candidate.symlink_metadata().is_ok() {
+        n += 1;
+        let mut numbered = base.clone();
+        numbered.push(format!(".{n}"));
+        candidate = PathBuf::from(numbered);
+    }
+    candidate
+}
+
 fn normalize_exe_name(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -877,5 +924,48 @@ mod tests {
         };
         invalid.sanitize();
         assert_eq!(invalid.language, "en");
+    }
+
+    #[test]
+    fn damaged_settings_are_kept_aside_and_never_overwrite_a_backup() {
+        let dir = std::env::temp_dir().join(format!("frame-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let load = || AppSettings::load_or_recover(&path).unwrap();
+        assert_eq!(load().1, None);
+        for (body, name) in [
+            (&b"garbage{{"[..], "settings.json.bad"),
+            (b"", "settings.json.bad.1"),
+            (b"\xff\xfe\x00", "settings.json.bad.2"),
+        ] {
+            fs::write(&path, body).unwrap();
+            let (loaded, backup) = load();
+            assert_eq!(loaded.language, AppSettings::default().language);
+            assert_eq!(backup, Some(dir.join(name)));
+            assert_eq!(fs::read(dir.join(name)).unwrap(), body);
+            assert!(!path.exists());
+        }
+        fs::write(&path, "\u{feff}{\"language\": \"tr\"}").unwrap();
+        let (loaded, backup) = load();
+        assert_eq!((loaded.language.as_str(), backup), ("tr", None));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_settings_are_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("frame-unreadable-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, "{}").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads any file, so there is nothing to check then.
+        if fs::read(&path).is_err() {
+            assert!(AppSettings::load_or_recover(&path).is_err());
+            assert!(path.exists() && !dir.join("settings.json.bad").exists());
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

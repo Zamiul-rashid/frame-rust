@@ -490,6 +490,8 @@ pub struct UiApp {
     config: UiAppConfig,
     config_path: PathBuf,
     settings: AppSettings,
+    /// A message for the window's first state: what had to be done during startup.
+    startup_toast: Option<UiToast>,
     language: Arc<RwLock<String>>,
     library: Vec<UiWallpaperItem>,
     scanned_roots: Vec<String>,
@@ -628,7 +630,7 @@ impl UiApp {
             .config_path
             .clone()
             .unwrap_or_else(AppSettings::default_path);
-        let mut settings = AppSettings::load_or_default(&config_path)?;
+        let (mut settings, recovered_from) = AppSettings::load_or_recover(&config_path)?;
         if settings.language == "auto" {
             settings.language = detect_system_language().to_string();
             let _ = settings.save(&config_path);
@@ -677,6 +679,7 @@ impl UiApp {
             config,
             config_path,
             settings,
+            startup_toast: None,
             language,
             library: Vec::new(),
             scanned_roots: Vec::new(),
@@ -738,6 +741,19 @@ impl UiApp {
             std::thread::spawn(move || {
                 let res = check_for_updates();
                 let _ = tx.send(res);
+            });
+        }
+
+        if let Some(backup) = recovered_from {
+            tracing::warn!("settings were unreadable; kept as {}", backup.display());
+            let path = backup.display().to_string();
+            app.startup_toast = Some(UiToast {
+                kind: "error".into(),
+                message: app.tr_ui_fmt(
+                    "toast.settingsRecovered",
+                    "Settings were damaged and have been reset. The old file is at {path}",
+                    &[("path", path.as_str())],
+                ),
             });
         }
 
@@ -1684,7 +1700,8 @@ impl UiApp {
     fn handle_ipc(&mut self, req: UiRequest) {
         match req {
             UiRequest::Bootstrap => {
-                self.push_state_to_ui(None);
+                let toast = self.startup_toast.take();
+                self.push_state_to_ui(toast);
             }
             UiRequest::SetLanguage { language } => {
                 self.settings.language = match language.as_str() {
