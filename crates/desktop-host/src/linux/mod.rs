@@ -15,6 +15,7 @@ mod layer_shell;
 mod monitor;
 mod process;
 mod signals;
+mod system;
 mod threads;
 mod unsupported;
 mod wayland;
