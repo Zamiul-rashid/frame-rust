@@ -1,28 +1,43 @@
 //! Per-monitor WebView2 wallpaper host powered by `wry` (`build_as_child`).
+//!
+//! The data types and input resolution are shared; on Linux [`WebWallpaperView`] is the
+//! WebKitGTK one.
 
+#[cfg(windows)]
 use std::cell::Cell;
+#[cfg(windows)]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::sync::{Arc, Mutex};
 
 use frame_scene::WallpaperProject;
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+#[cfg(windows)]
 use serde_json::Value;
+#[cfg(windows)]
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, IsWindow, PostMessageW,
     SetWindowLongPtrW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_NOACTIVATE,
     WS_EX_TRANSPARENT,
 };
+#[cfg(windows)]
 use windows::core::BOOL;
+#[cfg(windows)]
 use wry::dpi::{PhysicalPosition, PhysicalSize};
+#[cfg(windows)]
 use wry::{
     MemoryUsageLevel, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
     WebViewExtWindows,
 };
 
 use crate::error::{Result, WebError};
+#[cfg(windows)]
 use crate::protocol::{WALLPAPER_PROTOCOL_SCHEME, build_entry_url, serve_local_asset};
+#[cfg(windows)]
 use crate::shim::{
     MediaPlaybackState, MediaPropertiesEvent, MediaThumbnailEvent, MediaTimelineEvent,
     build_apply_general_properties_js, build_apply_user_properties_js, build_audio_dispatch_js,
@@ -82,6 +97,7 @@ pub struct WebWallpaperConfig {
     pub dpi_scale: f32,
 }
 
+#[cfg(windows)]
 /// Hosted WebView2 child view rendering a Wallpaper Engine HTML/JS wallpaper inside a monitor HWND.
 pub struct WebWallpaperView {
     // Field declaration order matters: drop `webview` before `_web_context`.
@@ -101,6 +117,7 @@ pub struct WebWallpaperView {
     random_counter: usize,
 }
 
+#[cfg(windows)]
 fn web_wallpaper_data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -108,6 +125,7 @@ fn web_wallpaper_data_dir() -> PathBuf {
     base.join("frame-rust").join("webview-wallpaper")
 }
 
+#[cfg(windows)]
 /// Compact, memory-hardened WebView2 browser arguments for web wallpapers.
 ///
 /// Must stay strictly under 520 characters (WebView2 Runtime 159+ rejects
@@ -128,6 +146,7 @@ const WEB_WALLPAPER_BROWSER_ARGS: &str = "\
 --disable-renderer-backgrounding \
 --disable-backgrounding-occluded-windows";
 
+#[cfg(windows)]
 impl WebWallpaperView {
     /// Builds and attaches a child WebView2 instance to `parent_window` (e.g. `WallpaperWindow`).
     pub fn build_for_window<W: HasWindowHandle>(
@@ -644,6 +663,7 @@ impl WebWallpaperView {
     }
 }
 
+#[cfg(windows)]
 /// Packs client-local `(x, y)` coordinates into Win32 `WM_MOUSE*` `LPARAM` layout (`MAKELPARAM`).
 #[inline]
 fn pack_mouse_lparam(x: i32, y: i32) -> LPARAM {
@@ -652,6 +672,7 @@ fn pack_mouse_lparam(x: i32, y: i32) -> LPARAM {
     LPARAM((hi | lo) as isize)
 }
 
+#[cfg(windows)]
 /// Applies `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` to a WebView2 child HWND so it never
 /// intercepts native desktop hit-testing or steals drag-selection from Explorer's `SysListView32`,
 /// while still accepting explicitly posted `WM_MOUSE*` messages via `PostMessageW`.
@@ -669,6 +690,7 @@ fn make_hwnd_clickthrough(hwnd: HWND) {
     }
 }
 
+#[cfg(windows)]
 fn make_webview_children_clickthrough(root: HWND) {
     if root.0.is_null() {
         return;
@@ -683,6 +705,7 @@ fn make_webview_children_clickthrough(root: HWND) {
     }
 }
 
+#[cfg(windows)]
 fn find_chrome_render_widget_host(root: HWND) -> Option<HWND> {
     if root.0.is_null() {
         return None;
@@ -732,6 +755,16 @@ pub fn resolve_web_wallpaper_input(
             let entry_abs = project
                 .resolve_entry_path(input)
                 .map_err(|e| WebError::WebView(e.to_string()))?;
+            // Windows-authored `file` values may differ in case or use backslashes.
+            #[cfg(target_os = "linux")]
+            if !entry_abs.is_file()
+                && let Some(found) = crate::linux::paths::find_in_root(input, &project.file)
+                && found.is_file()
+                && let Ok(relative) = found.strip_prefix(input)
+            {
+                let entry = relative.to_string_lossy().into_owned();
+                return Ok((input.to_path_buf(), entry, Some(project)));
+            }
             if !entry_abs.is_file() {
                 return Err(WebError::EntryNotFound(entry_abs));
             }
@@ -760,7 +793,7 @@ pub fn resolve_web_wallpaper_input(
     Err(WebError::EntryNotFound(input.to_path_buf()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::{WEB_WALLPAPER_BROWSER_ARGS, pack_mouse_lparam};
 

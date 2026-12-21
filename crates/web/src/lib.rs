@@ -1,21 +1,26 @@
-//! WebView2 wallpaper host (`wry`) and Wallpaper Engine Web API compatibility layer.
+//! Web wallpaper host (`wry`: WebView2 on Windows, WebKitGTK on Linux) and Wallpaper Engine
+//! Web API compatibility layer.
 
 pub mod error;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod host;
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(any(windows, target_os = "linux"))]
 pub mod media_host;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod protocol;
 pub mod shim;
 
 pub use error::{Result, WebError};
 #[cfg(windows)]
-pub use host::{WebIpcMessage, WebWallpaperConfig, WebWallpaperView, resolve_web_wallpaper_input};
+pub use host::WebWallpaperView;
+#[cfg(any(windows, target_os = "linux"))]
+pub use host::{WebIpcMessage, WebWallpaperConfig, resolve_web_wallpaper_input};
 #[cfg(windows)]
-pub use media_host::{
-    MEDIA_PROTOCOL_SCHEME, MediaWallpaperConfig, MediaWallpaperView, is_image_media_path,
-};
+pub use media_host::MEDIA_PROTOCOL_SCHEME;
+#[cfg(any(windows, target_os = "linux"))]
+pub use media_host::{MediaWallpaperConfig, MediaWallpaperView, is_image_media_path};
 #[cfg(windows)]
 pub use protocol::{WALLPAPER_PROTOCOL_SCHEME, build_entry_url};
 pub use shim::{MediaPlaybackState, MediaPropertiesEvent, MediaThumbnailEvent, MediaTimelineEvent};
