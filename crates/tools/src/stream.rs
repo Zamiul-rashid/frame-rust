@@ -203,7 +203,7 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
         start_hidden: ready_event.is_some(),
         span_all_monitors: span_all,
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| crate::host_error(e, parse_str_flag(flag_args, "--monitor")))?;
 
     let player_cfg = VideoPlayerConfig {
         backend,

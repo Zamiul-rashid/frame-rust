@@ -477,7 +477,8 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
         start_hidden: ready_event.is_some(),
         span_all_monitors: span_all,
     };
-    let mut host = DesktopHost::new(host_cfg).map_err(|e| e.to_string())?;
+    let mut host = DesktopHost::new(host_cfg)
+        .map_err(|e| crate::host_error(e, parse_str_flag(args, "--monitor")))?;
     let dx12_presentation = resolve_dx12_presentation(presentation_flag, host.embed_target().mode)?;
 
     let gpu_cfg = GpuContextConfig {

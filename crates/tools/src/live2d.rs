@@ -370,7 +370,7 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
         span_all_monitors: has_flag(args, "--span"),
         start_hidden: true,
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| crate::host_error(e, parse_str_flag(args, "--monitor")))?;
     let dx12_presentation =
         crate::phase4b::resolve_dx12_presentation(presentation_flag, host.embed_target().mode)?;
 

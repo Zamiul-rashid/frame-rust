@@ -203,6 +203,23 @@ pub(crate) fn install_ctrlc_flag() -> Result<Arc<AtomicBool>, String> {
     Ok(stop)
 }
 
+/// Formats a desktop host error for the terminal; `target` is the `--monitor` argument.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn host_error(
+    err: frame_desktop_host::DesktopHostError,
+    target: Option<&str>,
+) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        linux::host_error(&err, target)
+    }
+    #[cfg(windows)]
+    {
+        let _ = target;
+        err.to_string()
+    }
+}
+
 #[cfg(windows)]
 fn cmd_probe_desktop() -> Result<(), String> {
     let dpi_set = enable_per_monitor_dpi_awareness();
@@ -601,7 +618,8 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
         target_monitor: parse_str_flag(args, "--monitor").map(str::to_string),
         ..DesktopHostConfig::default()
     };
-    let mut host = DesktopHost::new(host_cfg).map_err(|e| e.to_string())?;
+    let mut host =
+        DesktopHost::new(host_cfg).map_err(|e| host_error(e, parse_str_flag(args, "--monitor")))?;
 
     let gpu_cfg = GpuContextConfig {
         #[cfg(windows)]
@@ -936,7 +954,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         start_hidden: ready_event.is_some(),
         span_all_monitors: span_all,
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| host_error(e, parse_str_flag(flag_args, "--monitor")))?;
 
     let player_cfg = VideoPlayerConfig {
         backend,

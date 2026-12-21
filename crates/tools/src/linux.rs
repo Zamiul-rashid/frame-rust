@@ -22,6 +22,28 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::{parse_str_flag, parse_u64_flag, resolve_video_input};
 
+/// Formats a desktop host error, naming the available connectors when `--monitor` is unknown.
+pub(crate) fn host_error(err: &DesktopHostError, target: Option<&str>) -> String {
+    if matches!(err, DesktopHostError::NoMonitorsFound)
+        && let Some(name) = target
+        && let Ok(monitors) = enumerate_monitors()
+        && monitors.iter().all(|m| m.device_name != name)
+    {
+        let names: Vec<&str> = monitors.iter().map(|m| m.device_name.as_str()).collect();
+        return unknown_monitor_message(name, &names);
+    }
+    err.to_string()
+}
+
+fn unknown_monitor_message(name: &str, available: &[&str]) -> String {
+    let list = if available.is_empty() {
+        "none".to_string()
+    } else {
+        available.join(", ")
+    };
+    format!("unknown monitor `{name}` (connected monitors: {list})")
+}
+
 /// Set just before the final error line is printed, so no later log line can follow it.
 static LOG_MUTED: AtomicBool = AtomicBool::new(false);
 
@@ -73,6 +95,15 @@ mod tests {
     use std::io::{BufRead, BufReader};
 
     use super::*;
+
+    #[test]
+    fn unknown_monitor_names_the_connected_ones() {
+        assert_eq!(
+            unknown_monitor_message("DP-9", &["eDP-1", "HDMI-A-1"]),
+            "unknown monitor `DP-9` (connected monitors: eDP-1, HDMI-A-1)"
+        );
+        assert!(unknown_monitor_message("DP-9", &[]).ends_with("none)"));
+    }
 
     #[test]
     fn log_filter_defaults_to_warnings() {
