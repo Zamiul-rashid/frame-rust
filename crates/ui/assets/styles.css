@@ -860,6 +860,8 @@ html, body {
 .meta-chip { font-size: 11.5px; padding: 2px 7px; border-radius: 4px; background: var(--card-fill); border: 1px solid var(--stroke-subtle); color: var(--text-secondary); white-space: nowrap; flex-shrink: 0; }
 .meta-chip.is-accent { color: var(--accent); border-color: rgba(96, 205, 255, 0.24); }
 .meta-chip.is-green  { color: var(--status-live); border-color: rgba(108, 203, 95, 0.24); }
+/* Keyword lists from online sources can be one very long string: wrap it. */
+#ws-insp-tags .meta-chip { white-space: normal; flex-shrink: 1; min-width: 0; overflow-wrap: anywhere; }
 .meta-mono { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-tertiary); user-select: text; }
 
 .insp-card {
