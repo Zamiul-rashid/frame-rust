@@ -7,7 +7,7 @@ on Wayland. GNOME's compositor (Mutter) has no `wlr-layer-shell`, so frame-rust 
   Wayland window per monitor and draws into it with Vulkan;
 - a small **GNOME Shell extension** (`linux/gnome-shell-extension/frame-rust@zamiul-rashid.github.io`)
   that moves those windows behind everything, hides them from Alt-Tab, the overview and the dash,
-  and tells the worker where the cursor and the monitors are.
+  and tells the worker where the cursor and the monitors are and which windows cover them.
 
 Without the extension the worker refuses to start (it would otherwise show up as a normal window).
 
@@ -58,8 +58,12 @@ Ctrl-C. Press Ctrl-C (or close the terminal) to remove the wallpaper.
    windows that belong to a registered worker process (it binds the window's process ID to the
    caller). **Why:** any other program can set the same app id and title, and without this check it
    could make the extension pin, resize or hide an arbitrary window.
-3. The extension sends `CursorMoved` (at most 30 per second) and `MonitorsChanged` **only** to
-   registered workers, not to every program on the session bus. Neither signal is sent while the
+3. The extension sends `CursorMoved` (at most 30 per second), `MonitorsChanged` and
+   `StateChanged` **only** to registered workers, not to every program on the session bus, and
+   `GetState` answers only them. **This is not access control:** any program on your session
+   bus can call `Register()` and then read, from `GetState`, which monitors have maximized or
+   fullscreen windows, whether the screen is locked, and the focused window's process ID, monitor
+   and whether it is maximized, fullscreen or covers the monitor. No titles or geometry are sent. The first two are not sent while the
    screen is locked (`MonitorsChanged` is withheld too; the worker re-reads the layout with
    `GetMonitors` when it needs it).
 4. The worker keeps the same D-Bus connection for its whole life, since the registration belongs
@@ -69,10 +73,65 @@ Ctrl-C. Press Ctrl-C (or close the terminal) to remove the wallpaper.
    releases the wallpaper windows and forgets the worker; the worker watches the owner of
    `io.github.frame_rust.Wallpaper`, and when the extension returns it checks `Version` and calls
    `Register()` again. The extension re-scans existing windows on enable, so the same windows are
-   adopted again without restarting the worker. While the extension is gone the wallpaper window is
-   an ordinary window (the worker logs this once).
+   adopted again without restarting the worker. Without the extension a wallpaper window is an
+   ordinary window that covers the desktop and applications, so after one second the worker removes
+   its windows (and stops decoding and rendering) until the extension is back; videos then start
+   from the beginning. During that second, or a shorter restart, the windows can be seen above
+   other windows. No call to the extension waits longer than 5 seconds, and it is tried three
+   times.
 
 Wallpaper clicks are received but ignored, as on Windows.
+
+## Auto-pause
+
+The worker uses the same pause settings and rules as on Windows:
+
+| Trigger | Source on Linux |
+|---|---|
+| Maximized or fullscreen window (per monitor or all) | the extension: windows on the active workspace that are not minimized |
+| Screen lock | the extension, and logind `LockedHint` of the session |
+| Battery Saver | power-profiles-daemon profile `power-saver` **while** UPower reports `OnBattery` |
+| On battery | UPower `OnBattery` |
+| App rules (pause, keep running, mute) | the focused window's process; `vlc` and `vlc.exe` both match `/usr/bin/vlc` |
+
+A missing service simply never pauses. The logind session watched is the one of `XDG_SESSION_ID`
+if it is graphical, else the user's display session, so a worker started over SSH follows the
+desktop's lock. The worker logs state changes at `info` level
+(`FRAME_LOG=info`). There is also a diagnostic, built with the tests:
+
+```bash
+FRAME_PAUSE_SECONDS=30 cargo test -p frame-desktop-host --lib \
+    linux::host::tests::print_pause_states -- --ignored --exact --nocapture
+```
+
+Windows hidden by "Show Desktop" (Super+D on Ubuntu) do not count. The extension side can be
+checked in an isolated shell, without building frame-rust:
+
+```bash
+linux/scripts/headless-gnome.sh start wstate
+linux/scripts/headless-gnome.sh run wstate -- python3 linux/scripts/check-window-state.py
+linux/scripts/headless-gnome.sh stop wstate
+```
+
+The window state is an addition to the D-Bus interface (`StateVersion`, `GetState`,
+`StateChanged`); `Version` stays 1. An older extension that is still loaded keeps working, but
+windows and the shell's lock screen then do not pause the wallpaper (the worker logs a warning).
+**After updating the extension, log out and in.**
+
+Differences from Windows:
+
+- A window counts as maximized only when it is maximized in both directions. A window that a
+  tiling extension stretches over the work area pauses only if it is focused and covers the
+  whole monitor.
+- There is no "exclusive fullscreen" on Wayland.
+- **wlr-layer-shell compositors** (Sway, Hyprland): the foreign-toplevel protocol does not
+  reliably say whether a window is on a hidden workspace. Only the focused window is used: it
+  pauses when fullscreen, and **maximized windows never pause**. App rules match the Wayland
+  `app_id`. Locking pauses only if the locker sets logind `LockedHint`. None of this has been run
+  on such a compositor.
+- A paused worker checks for changes every 50 ms (8 ms while rendering).
+- Once loaded, the worker lowers its own priority (nice 5). Linux applies this within one
+  cgroup only, so it does not make the wallpaper yield to an application in another systemd scope.
 
 ## Video and image wallpapers
 
@@ -87,7 +146,7 @@ cargo run -p frame-tools --release -- run-video path/to/picture.png --seconds 30
 - `--monitor <connector>` plays on one monitor, `--scale fill|fit|stretch|center` picks the scaling, `--unmute` and `--volume` control audio (muted by default).
 - **Hardware decoding:** mpv is started with `hwdec=auto-safe`, so NVDEC or VA-API is used where the driver allows, otherwise it decodes in software and still plays. Check the `hwdec=...` value in the line printed after start (`nvdec-copy`, `vaapi-copy`, or `no`). `--backend software` forces software decoding. The other `--backend` values are Windows-only and ignored.
 - If `libmpv.so.2` cannot be loaded, `run-video` exits with status 1 and lists the places it searched. `FRAME_MPV_DLL=<path>` or `--mpv-dll <path>` points at a specific library.
-- Known limits: the GPU and decoder keep working while the wallpaper is hidden or covered (pausing on fullscreen, battery and lock arrives in a later slice); the 32 px GNOME 46 strip and the overview limits above apply; Intel VA-API was not tested on the development machine.
+- Known limits: the 32 px GNOME 46 strip and the overview limits above apply; Intel VA-API was not tested on the development machine.
 
 ## Uninstall
 
@@ -106,7 +165,7 @@ Log out and in to unload it from a running session.
 | A normal window titled `frame-rust-wallpaper@<monitor>` is visible, in Alt-Tab or on the dash | The extension is off, was restarted and the worker has not re-registered yet, or it did not adopt the window (for example, it is not registered). Check `gnome-extensions info`, stop the worker, enable the extension, and run it again. |
 | `Wayland error: ...` on start | No reachable Wayland display. frame-rust needs `WAYLAND_DISPLAY` from a GNOME Wayland session; X11 sessions are not supported. |
 | `this Wayland compositor is not supported on Linux yet` | `XDG_CURRENT_DESKTOP` does not contain `GNOME`. Only GNOME is supported in this slice. |
-| `span mode is not supported on Linux yet` | `span_all_monitors` is not available yet; run one wallpaper per monitor. |
+| `--span` shows one copy of the wallpaper per monitor | Span is not implemented on Linux yet; the worker logs a warning and uses one window per monitor. |
 
 ## Known limits
 
@@ -136,9 +195,8 @@ Log out and in to unload it from a running session.
   Ubuntu Dock is verified only with a stand-in window, not with the real extensions. Report any
   icons that end up behind the wallpaper.
 - GNOME 47–49 are untested. NVIDIA and real KMS (non-virtual) outputs are untested.
-- While idle the worker wakes about 125 times per second (it waits for Wayland events in 8 ms slices so it never competes with the Vulkan presenter for the socket); a longer-slice wait is a known follow-up for power use.
-- Pause states are always "active" for now; fullscreen, battery and lock-screen pausing arrive
-  in a later slice.
+- While rendering, the worker wakes about 125 times per second (it waits for Wayland events in 8 ms slices so it never competes with the Vulkan presenter for the socket); 20 times while every monitor is paused.
+- Span (one wallpaper stretched over all monitors) is not implemented.
 
 ## Owner questions
 
