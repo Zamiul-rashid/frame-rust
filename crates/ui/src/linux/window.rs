@@ -350,12 +350,12 @@ pub fn pick_wallpaper_file_dialog(owner: Option<gtk::Window>, language: &str) ->
         (
             "dialog.filter.all",
             "All Supported Wallpapers",
-            "*.mp4;*.mkv;*.webm;*.mov;*.avi;*.gif;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.html;*.htm;*.pkg;*.json;*.zip;*.7z",
+            "*.mp4;*.mkv;*.webm;*.mov;*.avi;*.m4v;*.wmv;*.gif;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.html;*.htm;*.pkg;*.json;*.zip;*.7z",
         ),
         (
             "dialog.filter.video",
             "Video & GIF (*.mp4, *.mkv, *.webm, *.gif)",
-            "*.mp4;*.mkv;*.webm;*.mov;*.avi;*.gif",
+            "*.mp4;*.mkv;*.webm;*.mov;*.avi;*.m4v;*.wmv;*.gif",
         ),
         (
             "dialog.filter.images",

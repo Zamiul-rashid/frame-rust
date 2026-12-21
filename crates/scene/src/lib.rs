@@ -21,8 +21,8 @@ pub use config::{
     normalize_wallpaper_key,
 };
 pub use library::{
-    LibraryScanResult, WallpaperLibraryEntry, WallpaperSource, is_single_wallpaper_project_dir,
-    is_supported_media_wallpaper_file, scan_wallpaper_library,
+    LibraryScanResult, VIDEO_EXTENSIONS, WallpaperLibraryEntry, WallpaperSource,
+    is_single_wallpaper_project_dir, is_supported_media_wallpaper_file, scan_wallpaper_library,
 };
 
 pub use material::{

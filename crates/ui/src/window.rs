@@ -430,14 +430,14 @@ pub fn pick_wallpaper_file_dialog(owner: Option<HWND>, language: &str) -> Option
         "All Supported Wallpapers",
     ));
     let f_all_s = encode_wide(
-        "*.mp4;*.mkv;*.webm;*.mov;*.avi;*.gif;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.html;*.htm;*.exe;*.pkg;*.json;*.zip;*.7z",
+        "*.mp4;*.mkv;*.webm;*.mov;*.avi;*.m4v;*.wmv;*.gif;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.html;*.htm;*.exe;*.pkg;*.json;*.zip;*.7z",
     );
     let f_vid_n = encode_wide(tr_or(
         language,
         "dialog.filter.video",
         "Video & GIF (*.mp4, *.mkv, *.webm, *.gif)",
     ));
-    let f_vid_s = encode_wide("*.mp4;*.mkv;*.webm;*.mov;*.avi;*.gif");
+    let f_vid_s = encode_wide("*.mp4;*.mkv;*.webm;*.mov;*.avi;*.m4v;*.wmv;*.gif");
     let f_img_n = encode_wide(tr_or(
         language,
         "dialog.filter.images",

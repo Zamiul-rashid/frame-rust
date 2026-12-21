@@ -374,11 +374,10 @@ fn detect_extracted_entry(root: &Path) -> Option<DetectedEntry> {
     // 4. Video / Image
     if let Some(rel) = files.iter().find(|p| {
         let low = p.to_ascii_lowercase();
-        [
-            ".mp4", ".mkv", ".webm", ".mov", ".avi", ".gif", ".png", ".jpg", ".jpeg", ".webp",
-        ]
-        .iter()
-        .any(|ext| low.ends_with(ext))
+        low.rsplit_once('.').is_some_and(|(_, ext)| {
+            frame_scene::VIDEO_EXTENSIONS.contains(&ext)
+                || matches!(ext, "gif" | "png" | "jpg" | "jpeg" | "webp")
+        })
     }) {
         return Some(DetectedEntry {
             we_type: "video",
@@ -699,6 +698,44 @@ mod tests {
         assert!(mixed.join("clip.mp4").is_file());
         assert!(mixed.join("inner").join("project.json").is_file());
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn every_video_extension_is_accepted_everywhere() {
+        let tmp =
+            std::env::temp_dir().join(format!("frame-rust-video-ext-test-{}", std::process::id()));
+        let dialogs = [include_str!("window.rs"), include_str!("linux/window.rs")];
+        for ext in frame_scene::VIDEO_EXTENSIONS {
+            let _ = fs::remove_dir_all(&tmp);
+            fs::create_dir_all(&tmp).unwrap();
+            let clip = tmp.join(format!("clip.{ext}"));
+            fs::write(&clip, "x").unwrap();
+            assert!(
+                frame_scene::is_supported_media_wallpaper_file(&clip),
+                "{ext}"
+            );
+            let found = detect_extracted_entry(&tmp).expect(ext);
+            assert_eq!(found.we_type, "video", "{ext}");
+            let entry = frame_scene::WallpaperLibraryEntry::from_media_file(
+                &clip,
+                frame_scene::WallpaperSource::CustomFolder,
+            )
+            .expect(ext);
+            assert_eq!(entry.wallpaper_type, frame_scene::WallpaperType::Video);
+            let project = frame_scene::WallpaperProject {
+                file: format!("clip.{ext}"),
+                ..Default::default()
+            };
+            assert_eq!(
+                project.wallpaper_type(),
+                frame_scene::WallpaperType::Video,
+                "{ext}"
+            );
+            for dialog in dialogs {
+                assert_eq!(dialog.matches(&format!("*.{ext};")).count(), 2, "{ext}");
+            }
+        }
         let _ = fs::remove_dir_all(&tmp);
     }
 }

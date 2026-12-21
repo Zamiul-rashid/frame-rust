@@ -218,7 +218,8 @@ impl WallpaperProject {
             return match ext.as_str() {
                 "json" | "pkg" => WallpaperType::Scene,
                 "html" | "htm" => WallpaperType::Web,
-                "mp4" | "mkv" | "webm" | "mov" | "avi" | "gif" => WallpaperType::Video,
+                "gif" => WallpaperType::Video,
+                e if crate::VIDEO_EXTENSIONS.contains(&e) => WallpaperType::Video,
                 "exe" => WallpaperType::Application,
                 _ => parsed,
             };

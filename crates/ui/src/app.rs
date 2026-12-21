@@ -2203,14 +2203,10 @@ impl UiApp {
                                 .map(std::path::Path::to_path_buf)
                                 .unwrap_or(chosen)
                         } else if fname.ends_with(".model3.json")
+                            || frame_scene::VIDEO_EXTENSIONS.contains(&ext.as_str())
                             || matches!(
                                 ext.as_str(),
-                                "mp4"
-                                    | "mkv"
-                                    | "webm"
-                                    | "mov"
-                                    | "avi"
-                                    | "gif"
+                                "gif"
                                     | "png"
                                     | "jpg"
                                     | "jpeg"

@@ -623,8 +623,8 @@ fn detect_wallpaper_type(path: &Path) -> Result<WallpaperType, String> {
         .to_ascii_lowercase();
     match ext.as_str() {
         "pkg" | "json" => Ok(WallpaperType::Scene),
-        "mp4" | "mkv" | "webm" | "mov" | "avi" | "gif" | "png" | "jpg" | "jpeg" | "webp"
-        | "bmp" => Ok(WallpaperType::Video),
+        "gif" | "png" | "jpg" | "jpeg" | "webp" | "bmp" => Ok(WallpaperType::Video),
+        e if frame_scene::VIDEO_EXTENSIONS.contains(&e) => Ok(WallpaperType::Video),
         "html" | "htm" => Ok(WallpaperType::Web),
         "exe" => Ok(WallpaperType::Application),
         _ => Err(format!(
