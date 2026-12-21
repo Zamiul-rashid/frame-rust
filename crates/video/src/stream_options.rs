@@ -15,6 +15,13 @@ use crate::mpv_ffi::MpvHandle;
 /// This does not stop an HTTPS server from redirecting to plain HTTP.
 const PROTOCOL_WHITELIST: &str = "protocol_whitelist=[https,tls,tcp,hls,crypto]";
 
+/// [`PROTOCOL_WHITELIST`] plus `httpproxy`, through which FFmpeg tunnels HTTPS when a proxy is
+/// configured. A playlist can then also name `httpproxy://` URLs, so it is only added then.
+const PROXY_PROTOCOL_WHITELIST: &str = "protocol_whitelist=[https,tls,tcp,hls,crypto,httpproxy]";
+
+/// Environment variables that configure a proxy.
+const PROXY_VARIABLES: [&str; 4] = ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"];
+
 /// Pre-init options of stream mode that may be skipped when libmpv rejects them.
 const STREAM_OPTIONS: [(&str, &str); 7] = [
     ("terminal", "no"),
@@ -62,7 +69,17 @@ pub(crate) fn apply(handle: &MpvHandle, include_audio: bool) -> Result<()> {
             tracing::debug!(option = opt, error = %err, "optional stream mpv option skipped");
         }
     }
-    handle.set_option_string("demuxer-lavf-o", PROTOCOL_WHITELIST)?;
+    let proxy = PROXY_VARIABLES
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+    handle.set_option_string(
+        "demuxer-lavf-o",
+        if proxy {
+            PROXY_PROTOCOL_WHITELIST
+        } else {
+            PROTOCOL_WHITELIST
+        },
+    )?;
     for (opt, val) in FORCED_DEMUXERS {
         handle.set_option_string(opt, val)?;
     }
@@ -423,6 +440,117 @@ server.serve_forever()
         );
         add(good.url("audio.aac")).expect("trusted audio");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const PROXY: &str = "
+import select, socket, socketserver, sys
+class Connect(socketserver.BaseRequestHandler):
+    def handle(self):
+        head = b''
+        while b'\\r\\n\\r\\n' not in head:
+            data = self.request.recv(4096)
+            if not data: return
+            head += data
+        verb, target = head.split()[:2]
+        with open(sys.argv[1], 'a') as log: log.write(target.decode() + '\\n')
+        if verb != b'CONNECT': return
+        host, port = target.decode().rsplit(':', 1)
+        upstream = socket.create_connection((host, int(port)))
+        self.request.sendall(b'HTTP/1.1 200 OK\\r\\n\\r\\n')
+        ends = {self.request: upstream, upstream: self.request}
+        while True:
+            for end in select.select(list(ends), [], [])[0]:
+                data = end.recv(65536)
+                if not data: return
+                ends[end].sendall(data)
+socketserver.ThreadingTCPServer.daemon_threads = True
+server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Connect)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+";
+
+    /// The proxy is configured through the environment, so the playback runs in a child process.
+    #[test]
+    fn hls_plays_through_a_connect_proxy_with_verification() {
+        let dir = scratch("proxy");
+        let Some((good, selfsigned)) = tls_fixtures(&dir) else {
+            eprintln!("SKIPPED: openssl, ffmpeg or python3 is not available");
+            return;
+        };
+        for (name, segment) in [
+            ("good", good.url("seg.ts")),
+            ("bad", selfsigned.url("seg.ts")),
+        ] {
+            let text = format!(
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n{segment}\n\
+                 #EXT-X-ENDLIST\n"
+            );
+            std::fs::write(dir.join(format!("{name}.m3u8")), text).unwrap();
+        }
+        let log = dir.join("connects");
+        let mut child = Command::new("python3")
+            .args(["-I", "-c", PROXY])
+            .arg(&log)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let proxy = TlsServer {
+            child,
+            port: line.trim().parse().unwrap(),
+        };
+
+        // Captured so the child's test report does not mix into this one.
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "stream_options::tests::proxy_child", "--ignored"])
+            .env("http_proxy", format!("http://127.0.0.1:{}", proxy.port))
+            .env_remove("no_proxy")
+            .env_remove("NO_PROXY")
+            .env("FRAME_TEST_CA", dir.join("ca.pem"))
+            .env("FRAME_TEST_GOOD", good.url("good.m3u8"))
+            .env("FRAME_TEST_BAD", good.url("bad.m3u8"))
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        let connects = std::fs::read_to_string(&log).unwrap_or_default();
+        for port in [good.port, selfsigned.port] {
+            assert!(
+                connects.contains(&format!("localhost:{port}")),
+                "{connects}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "run by hls_plays_through_a_connect_proxy_with_verification"]
+    fn proxy_child() {
+        let var = |name| std::env::var(name).expect(name);
+        let ca = PathBuf::from(var("FRAME_TEST_CA"));
+        let Some(handle) = stream_handle(Some(&ca)) else {
+            return;
+        };
+        assert!(
+            plays(&handle, Path::new(&var("FRAME_TEST_GOOD"))),
+            "HLS through proxy"
+        );
+        // libmpv sends FFmpeg's messages to one core at a time, and no other test runs in
+        // this process, so the next core receives them.
+        drop(handle);
+        let handle = stream_handle(Some(&ca)).unwrap();
+        assert!(
+            !plays(&handle, Path::new(&var("FRAME_TEST_BAD"))),
+            "bad certificate"
+        );
+        assert!(handle.certificate_failed());
     }
 
     /// Needs the network: `FRAME_TLS_CHECK_URL` names a public HTTPS media file or playlist.
