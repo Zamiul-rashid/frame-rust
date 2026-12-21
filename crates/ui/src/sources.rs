@@ -5,9 +5,12 @@
 //! 2. **NASA Live Loops** (`images-api.nasa.gov`) — Public Domain HD space/Earth/ISS MP4 video loops.
 //! 3. **Wikimedia Commons Loops** (`commons.wikimedia.org/w/api.php`) — CC0 / Public Domain / CC-BY
 //!    looped videos & timelapses with automatic author and license attribution.
+//! 4. **MotionBGs** (`motionbgs.com`) — free 4K animated live wallpapers (MP4), scraped from HTML.
+//! 5. **Wallsflow** (`wallsflow.com`) — free live wallpapers (MP4), scraped from HTML.
 //!
 //! Downloads are stored cleanly under `%LOCALAPPDATA%\frame-rust\downloads\<source>-<id>\` with a
 //! valid `project.json` + `preview.jpg` so they behave identically to installed wallpapers.
+//! Scraped sources are for personal use only: respect each site's terms and do not redistribute.
 
 use std::collections::BTreeSet;
 #[cfg(windows)]
@@ -170,6 +173,8 @@ pub fn fetch_external_source_page(
         "wallhaven" => fetch_wallhaven_page(query, installed_ids),
         "nasa" => fetch_nasa_page(query, installed_ids),
         "wikimedia" => fetch_wikimedia_page(query, installed_ids),
+        "motionbgs" => fetch_motionbgs_page(query, installed_ids),
+        "wallsflow" => fetch_wallsflow_page(query, installed_ids),
         other => Err(format!("Unsupported external source `{other}`")),
     };
 
@@ -214,17 +219,17 @@ where
         percent: 0,
         downloaded_bytes: 0,
         total_bytes: item.file_size_bytes,
-        message: if item.source == "nasa" {
-            "Resolving NASA HD video stream…".to_string()
-        } else {
-            "Connecting to media server…".to_string()
+        message: match item.source.as_str() {
+            "nasa" => "Resolving NASA HD video stream…".to_string(),
+            "motionbgs" => "Resolving MotionBGs 4K video stream…".to_string(),
+            _ => "Connecting to media server…".to_string(),
         },
     });
 
-    let media_url = if item.source == "nasa" {
-        resolve_nasa_mp4_url(&item.download_url)?
-    } else {
-        item.download_url.clone()
+    let media_url = match item.source.as_str() {
+        "nasa" => resolve_nasa_mp4_url(&item.download_url)?,
+        "motionbgs" => resolve_motionbgs_mp4_url(&item.download_url)?,
+        _ => item.download_url.clone(),
     };
 
     validate_allowed_download_url(&media_url)?;
@@ -828,6 +833,427 @@ fn is_open_wikimedia_license(lic: &str) -> bool {
         || low.contains("cc-by")
 }
 
+// ── Providers 4 & 5: MotionBGs & Wallsflow (HTML scrape, free MP4 live wallpapers) ──
+
+const MOTIONBGS_HOST: &str = "motionbgs.com";
+const MOTIONBGS_BASE: &str = "https://motionbgs.com";
+const WALLSFLOW_HOST: &str = "wallsflow.com";
+
+fn fetch_motionbgs_page(
+    query: &ExternalSourceQuery,
+    installed_ids: &BTreeSet<String>,
+) -> Result<ExternalSourcePageResult, String> {
+    let page = query.page.max(1);
+    let search = query.search.trim();
+    let first_path = if search.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/search?q={}", url_encode_component(search))
+    };
+    let mut html = String::from_utf8_lossy(&http_get_bytes(
+        MOTIONBGS_HOST,
+        &first_path,
+        MAX_JSON_BYTES,
+    )?)
+    .into_owned();
+    let base = pagination_base(&html);
+    let mut total_pages = base
+        .as_deref()
+        .map(|b| pagination_max_page(&html, b))
+        .unwrap_or(1);
+    if page > 1 {
+        let Some(base) = base else {
+            return Ok(empty_external_page("motionbgs", page));
+        };
+        let path = format!("{base}{page}/");
+        html = String::from_utf8_lossy(&http_get_bytes(MOTIONBGS_HOST, &path, MAX_JSON_BYTES)?)
+            .into_owned();
+        total_pages = total_pages.max(pagination_max_page(&html, &base));
+    }
+    parse_motionbgs_html(&html, installed_ids, page, total_pages)
+}
+
+fn parse_motionbgs_html(
+    html: &str,
+    installed_ids: &BTreeSet<String>,
+    page: u32,
+    total_pages: u32,
+) -> Result<ExternalSourcePageResult, String> {
+    let mut items = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut cursor = 0;
+    while let Some(rel) = html[cursor..].find("<a ") {
+        let start = cursor + rel;
+        let Some(end_rel) = html[start..].find("</a>") else {
+            break;
+        };
+        let end = start + end_rel + "</a>".len();
+        let block = &html[start..end];
+        cursor = end;
+
+        let Some(href) = html_attr(block, "href") else {
+            continue;
+        };
+        if !href.starts_with('/') || !seen.insert(href.clone()) {
+            continue;
+        }
+        let title = html_class_text(block, "ttl")
+            .map(|raw| strip_html_basic(&raw))
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let preview_url = html_attr(block, "src")
+            .map(|src| absolute_https_url(MOTIONBGS_BASE, &src))
+            .unwrap_or_default();
+        let resolution = html_class_text(block, "frm")
+            .map(|raw| strip_html_basic(&raw))
+            .filter(|r| !r.is_empty());
+        let source_url = format!("{MOTIONBGS_BASE}{href}");
+        let id = format!(
+            "mb-{}",
+            numeric_id_after(&preview_url, "/media/")
+                .unwrap_or_else(|| sanitize_folder_slug(href.trim_start_matches('/')))
+        );
+        let mut tags = vec!["MotionBGs".to_string(), "Live Wallpaper".to_string()];
+        if let Some(res) = &resolution {
+            tags.push(res.clone());
+        }
+        items.push(ExternalWallpaperItem {
+            installed: installed_ids.contains(&id),
+            id,
+            source: "motionbgs".to_string(),
+            title,
+            description: "Free animated live wallpaper from MotionBGs.".to_string(),
+            preview_url,
+            download_url: source_url.clone(),
+            source_url,
+            author: "MotionBGs Community".to_string(),
+            license: "Personal Use (MotionBGs)".to_string(),
+            wallpaper_type: "Video".to_string(),
+            resolution,
+            file_size_bytes: 0,
+            tags,
+        });
+    }
+
+    Ok(ExternalSourcePageResult {
+        source: "motionbgs".to_string(),
+        page,
+        total_pages,
+        total_count: if total_pages > 1 {
+            0
+        } else {
+            items.len() as u64
+        },
+        items,
+        error: None,
+    })
+}
+
+fn fetch_wallsflow_page(
+    query: &ExternalSourceQuery,
+    installed_ids: &BTreeSet<String>,
+) -> Result<ExternalSourcePageResult, String> {
+    let page = query.page.max(1);
+    let search = query.search.trim();
+
+    if !search.is_empty() {
+        if page > 1 {
+            return Err("Wallsflow search pagination requires a Wallsflow account".to_string());
+        }
+        let path = format!(
+            "/index.php?do=search&subaction=search&story={}",
+            url_encode_component(search)
+        );
+        let html = String::from_utf8_lossy(&http_get_bytes(WALLSFLOW_HOST, &path, MAX_JSON_BYTES)?)
+            .into_owned();
+        return parse_wallsflow_html(&html, installed_ids, 1, 1);
+    }
+
+    // Category browsing paginates anonymously (`/live-wallpapers/page/N/`),
+    // unlike search, which asks for a login beyond page 1.
+    let listing = "/live-wallpapers/";
+    let first_html =
+        String::from_utf8_lossy(&http_get_bytes(WALLSFLOW_HOST, listing, MAX_JSON_BYTES)?)
+            .into_owned();
+    let base = pagination_base(&first_html).unwrap_or_else(|| "/live-wallpapers/page/".to_string());
+    let total_pages = pagination_max_page(&first_html, &base).max(1);
+    if page == 1 {
+        return parse_wallsflow_html(&first_html, installed_ids, 1, total_pages);
+    }
+    let path = format!("{base}{page}/");
+    let html = String::from_utf8_lossy(&http_get_bytes(WALLSFLOW_HOST, &path, MAX_JSON_BYTES)?)
+        .into_owned();
+    parse_wallsflow_html(&html, installed_ids, page, total_pages)
+}
+
+fn parse_wallsflow_html(
+    html: &str,
+    installed_ids: &BTreeSet<String>,
+    page: u32,
+    total_pages: u32,
+) -> Result<ExternalSourcePageResult, String> {
+    let mut items = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut cursor = 0;
+    while let Some(rel) = html[cursor..].find("<article class=\"story") {
+        let start = cursor + rel;
+        let Some(end_rel) = html[start..].find("</article>") else {
+            break;
+        };
+        let end = start + end_rel + "</article>".len();
+        let block = &html[start..end];
+        cursor = end;
+
+        let Some(video_url) = html_attr(block, "data-video-src") else {
+            continue;
+        };
+        if !seen.insert(video_url.clone()) {
+            continue;
+        }
+        let Some(source_url) = html_attr(block, "href") else {
+            continue;
+        };
+        let title = if let Some(h) = block.find("<h2") {
+            block[h..]
+                .find("</h2>")
+                .map(|e| strip_html_basic(&block[h..h + e]))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if title.is_empty() {
+            continue;
+        }
+        let preview_url = html_first_tag(block, "img")
+            .and_then(|tag| html_attr(tag, "src"))
+            .unwrap_or_default();
+        let item_id = wallsflow_item_id(&source_url);
+        let id = format!("wf-{item_id}");
+        items.push(ExternalWallpaperItem {
+            installed: installed_ids.contains(&id),
+            id,
+            source: "wallsflow".to_string(),
+            title,
+            description: "Free live wallpaper from Wallsflow.".to_string(),
+            preview_url,
+            download_url: video_url,
+            source_url,
+            author: "Wallsflow Community".to_string(),
+            license: "Personal Use (Wallsflow)".to_string(),
+            wallpaper_type: "Video".to_string(),
+            resolution: None,
+            file_size_bytes: 0,
+            tags: vec!["Wallsflow".to_string(), "Live Wallpaper".to_string()],
+        });
+    }
+
+    Ok(ExternalSourcePageResult {
+        source: "wallsflow".to_string(),
+        page,
+        total_pages,
+        total_count: if total_pages > 1 {
+            0
+        } else {
+            items.len() as u64
+        },
+        items,
+        error: None,
+    })
+}
+
+/// Resolves the direct 4K MP4 URL from a MotionBGs wallpaper page (`/dl/4k/<id>`).
+fn resolve_motionbgs_mp4_url(page_url: &str) -> Result<String, String> {
+    let (host, path) = split_https_url(page_url)?;
+    if !host.eq_ignore_ascii_case(MOTIONBGS_HOST) && !host.eq_ignore_ascii_case("www.motionbgs.com")
+    {
+        return Err(format!("Untrusted MotionBGs page host `{host}`"));
+    }
+    let body = http_get_bytes(&host, &path, MAX_JSON_BYTES)?;
+    let html = String::from_utf8_lossy(&body);
+    let mut cursor = 0;
+    while let Some(rel) = html[cursor..].find("<a ") {
+        let start = cursor + rel;
+        let Some(end_rel) = html[start..].find('>') else {
+            break;
+        };
+        let tag = &html[start..=start + end_rel];
+        if let Some(href) = html_attr(tag, "href")
+            && href.starts_with("/dl/")
+        {
+            return Ok(format!("{MOTIONBGS_BASE}{href}"));
+        }
+        cursor = start + end_rel + 1;
+    }
+    Err("MotionBGs download link was not found on the wallpaper page".to_string())
+}
+
+/// Extracts the first HTML tag named `tag` (e.g. `<img ...>`), including its `>`.
+fn html_first_tag<'a>(html: &'a str, tag: &str) -> Option<&'a str> {
+    let needle = format!("<{tag}");
+    let start = html.find(&needle)?;
+    let end = html[start..].find('>')? + start;
+    Some(&html[start..=end])
+}
+
+/// Reads an attribute value from a single HTML tag, supporting quoted and
+/// unquoted values, and refusing partial matches such as `data-src` for `src`.
+fn html_attr(tag: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=");
+    let mut offset = 0;
+    while let Some(pos) = tag[offset..].find(&needle) {
+        let at = offset + pos;
+        let boundary = tag[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || c == '<' || c == '"' || c == '\'');
+        if boundary {
+            let value = tag[at + needle.len()..].trim_start();
+            if let Some(rest) = value.strip_prefix('"') {
+                return Some(rest.split('"').next().unwrap_or_default().to_string());
+            }
+            if let Some(rest) = value.strip_prefix('\'') {
+                return Some(rest.split('\'').next().unwrap_or_default().to_string());
+            }
+            let raw: String = value
+                .chars()
+                .take_while(|c| !c.is_whitespace() && *c != '>')
+                .collect();
+            return Some(raw);
+        }
+        offset = at + needle.len();
+    }
+    None
+}
+
+/// Returns the inner text of the first tag carrying `class` as one of its classes.
+fn html_class_text(block: &str, class: &str) -> Option<String> {
+    let mut cursor = 0;
+    while let Some(rel) = block[cursor..].find('<') {
+        let start = cursor + rel;
+        let end_rel = block[start..].find('>')?;
+        let end = start + end_rel;
+        let tag = &block[start..=end];
+        if html_attr(tag, "class").is_some_and(|cls| cls.split_whitespace().any(|c| c == class)) {
+            let after = &block[end + 1..];
+            let text_end = after.find('<').unwrap_or(after.len());
+            return Some(after[..text_end].to_string());
+        }
+        cursor = end + 1;
+    }
+    None
+}
+
+fn absolute_https_url(base: &str, url: &str) -> String {
+    if url.starts_with("https://") || url.starts_with("http://") {
+        url.to_string()
+    } else if let Some(rest) = url.strip_prefix("//") {
+        format!("https://{rest}")
+    } else if url.starts_with('/') {
+        format!("{base}{url}")
+    } else {
+        format!("{base}/{url}")
+    }
+}
+
+fn numeric_id_after(url: &str, marker: &str) -> Option<String> {
+    let start = url.find(marker)? + marker.len();
+    let digits: String = url[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    if digits.is_empty() {
+        None
+    } else {
+        Some(digits)
+    }
+}
+
+fn wallsflow_item_id(page_url: &str) -> String {
+    let segment = page_url
+        .split('/')
+        .find(|s| s.ends_with(".html"))
+        .unwrap_or(page_url);
+    let numeric: String = segment.chars().take_while(char::is_ascii_digit).collect();
+    if numeric.is_empty() {
+        sanitize_folder_slug(segment)
+    } else {
+        numeric
+    }
+}
+
+/// Collects every `<a href>` as a site-relative path.
+fn anchor_href_paths(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    while let Some(rel) = html[cursor..].find("<a ") {
+        let start = cursor + rel;
+        let Some(end_rel) = html[start..].find('>') else {
+            break;
+        };
+        let end = start + end_rel;
+        if let Some(href) = html_attr(&html[start..=end], "href") {
+            out.push(href_path(&href));
+        }
+        cursor = end + 1;
+    }
+    out
+}
+
+fn href_path(href: &str) -> String {
+    for prefix in [
+        "https://motionbgs.com",
+        "https://wallsflow.com",
+        "https://www.wallsflow.com",
+        "http://motionbgs.com",
+        "http://wallsflow.com",
+    ] {
+        if let Some(rest) = href.strip_prefix(prefix) {
+            return rest.to_string();
+        }
+    }
+    href.to_string()
+}
+
+/// Derives the pagination prefix (`/`, `/tag:anime/`, `/live-wallpapers/page/`)
+/// from the first page-2 link on a listing page.
+fn pagination_base(html: &str) -> Option<String> {
+    for href in anchor_href_paths(html) {
+        if let Some(base) = href.strip_suffix("/2/") {
+            return Some(format!("{base}/"));
+        }
+    }
+    None
+}
+
+/// Highest page number linked under `base`.
+fn pagination_max_page(html: &str, base: &str) -> u32 {
+    let mut max = 1;
+    for href in anchor_href_paths(html) {
+        if let Some(rest) = href.strip_prefix(base)
+            && let Some(digits) = rest.strip_suffix('/')
+            && !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit())
+            && let Ok(n) = digits.parse::<u32>()
+        {
+            max = max.max(n);
+        }
+    }
+    max
+}
+
+fn empty_external_page(source: &str, page: u32) -> ExternalSourcePageResult {
+    ExternalSourcePageResult {
+        source: source.to_string(),
+        page,
+        total_pages: page.saturating_sub(1).max(1),
+        total_count: 0,
+        items: Vec::new(),
+        error: None,
+    }
+}
+
 // ── Native Windows WinHttp Transport (RAII, Zero Extra Crates) ───────────────
 
 #[cfg(windows)]
@@ -1158,6 +1584,12 @@ pub fn validate_allowed_download_url(url: &str) -> Result<(), String> {
             | "commons.wikimedia.org"
             | "upload.wikimedia.org"
             | "thumb.wikimedia.org"
+            | "motionbgs.com"
+            | "www.motionbgs.com"
+            | "wallsflow.com"
+            | "www.wallsflow.com"
+            | "cloud.wallsflow.com"
+            | "play.wallsflow.com"
     );
     if !allowed {
         return Err(format!("Untrusted download host `{host}` blocked"));
@@ -1309,8 +1741,129 @@ mod tests {
             )
             .is_ok()
         );
+        assert!(validate_allowed_download_url("https://motionbgs.com/dl/4k/128").is_ok());
+        assert!(
+            validate_allowed_download_url("https://play.wallsflow.com/files/2025-06/loop.mp4")
+                .is_ok()
+        );
+        assert!(
+            validate_allowed_download_url("https://cloud.wallsflow.com/posts/thumb.webp").is_ok()
+        );
         assert!(validate_allowed_download_url("http://w.wallhaven.cc/full/9d/a.jpg").is_err());
         assert!(validate_allowed_download_url("https://evil.example.com/payload.exe").is_err());
+    }
+
+    #[test]
+    fn parses_motionbgs_html_cards() {
+        let html = r#"<div class=tmb>
+<a title="Demo live wallpaper" href=/demo-wallpaper>
+  <figure><picture>
+    <source srcset=/i/c/546x308/media/42/demo.3840x2160.jpg.webp type=image/webp>
+    <img height=205 src=/i/c/364x205/media/42/demo.3840x2160.jpg width=364>
+  </picture></figure>
+  <span class=ttl>Demo Wallpaper</span> <span class=frm> 4K </span>
+</a></div>"#;
+        let page = parse_motionbgs_html(html, &BTreeSet::new(), 1, 1).unwrap();
+        assert_eq!(page.items.len(), 1);
+        let item = &page.items[0];
+        assert_eq!(item.id, "mb-42");
+        assert_eq!(item.title, "Demo Wallpaper");
+        assert_eq!(item.source, "motionbgs");
+        assert_eq!(
+            item.preview_url,
+            "https://motionbgs.com/i/c/364x205/media/42/demo.3840x2160.jpg"
+        );
+        assert_eq!(item.download_url, "https://motionbgs.com/demo-wallpaper");
+        assert_eq!(item.resolution.as_deref(), Some("4K"));
+        assert_eq!(item.wallpaper_type, "Video");
+        assert!(!item.installed);
+        assert!(page.total_pages == 1);
+    }
+
+    #[test]
+    fn parses_wallsflow_html_cards() {
+        let html = r#"<article class="story relative group" data-video-src="https://play.wallsflow.com/files/2026-11/demo.mp4">
+  <div class="relative overflow-hidden">
+    <img src="https://cloud.wallsflow.com/posts/2026-11/thumbs/demo.webp" width="800" height="450">
+    <a href="https://wallsflow.com/live-wallpapers/space/1825-demo-wallpaper.html" class="absolute inset-0"></a>
+  </div>
+  <div><h2><a href="https://wallsflow.com/live-wallpapers/space/1825-demo-wallpaper.html">Demo Wallpaper</a></h2></div>
+  <div class="wf-card-foot"><a class="wf-card-author"><img src="https://cloud.wallsflow.com/fotos/user.webp"></a></div>
+</article>"#;
+        let installed: BTreeSet<String> = ["wf-1825".to_string()].into_iter().collect();
+        let page = parse_wallsflow_html(html, &installed, 1, 1).unwrap();
+        assert_eq!(page.items.len(), 1);
+        let item = &page.items[0];
+        assert_eq!(item.id, "wf-1825");
+        assert_eq!(item.title, "Demo Wallpaper");
+        assert_eq!(item.source, "wallsflow");
+        assert_eq!(
+            item.preview_url,
+            "https://cloud.wallsflow.com/posts/2026-11/thumbs/demo.webp"
+        );
+        assert_eq!(
+            item.download_url,
+            "https://play.wallsflow.com/files/2026-11/demo.mp4"
+        );
+        assert_eq!(
+            item.source_url,
+            "https://wallsflow.com/live-wallpapers/space/1825-demo-wallpaper.html"
+        );
+        assert!(item.installed);
+        assert_eq!(item.wallpaper_type, "Video");
+    }
+
+    #[test]
+    fn derives_pagination_base_and_max_page() {
+        let html = r#"<div class=pager>
+<a href=/tag:naruto-art/2/>2</a>
+<a href=/tag:naruto-art/7/>7</a>
+<a href="https://wallsflow.com/live-wallpapers/page/147/">147</a>
+</div>"#;
+        assert_eq!(pagination_base(html).as_deref(), Some("/tag:naruto-art/"));
+        assert_eq!(pagination_max_page(html, "/tag:naruto-art/"), 7);
+        assert_eq!(pagination_max_page(html, "/live-wallpapers/page/"), 147);
+    }
+
+    #[test]
+    fn html_attr_handles_quote_styles_and_rejects_partial_names() {
+        assert_eq!(
+            html_attr("<a href=/demo>", "href").as_deref(),
+            Some("/demo")
+        );
+        assert_eq!(
+            html_attr("<a href=\"/demo\" title='x y'>", "href").as_deref(),
+            Some("/demo")
+        );
+        assert_eq!(html_attr("<source data-src=\"/v.mp4\">", "src"), None);
+        assert_eq!(html_attr("<img srcset=/a.jpg>", "src"), None);
+        assert_eq!(
+            html_attr("<span class=\"ttl extra\">Hi</span>", "class").as_deref(),
+            Some("ttl extra")
+        );
+    }
+
+    #[test]
+    fn extracts_motionbgs_download_link_from_detail_html() {
+        let html = r#"<section class=dl><h2 id=download>Live Wallpaper</h2>
+<div class=download><div><a href=/dl/4k/10536 rel=nofollow target=_blank>4K</a></div></div></section>"#;
+        let mut cursor = 0;
+        let mut found = None;
+        while let Some(rel) = html[cursor..].find("<a ") {
+            let start = cursor + rel;
+            let Some(end_rel) = html[start..].find('>') else {
+                break;
+            };
+            let tag = &html[start..=start + end_rel];
+            if let Some(href) = html_attr(tag, "href")
+                && href.starts_with("/dl/")
+            {
+                found = Some(format!("{MOTIONBGS_BASE}{href}"));
+                break;
+            }
+            cursor = start + end_rel + 1;
+        }
+        assert_eq!(found.as_deref(), Some("https://motionbgs.com/dl/4k/10536"));
     }
 
     #[test]

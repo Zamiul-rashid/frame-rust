@@ -459,6 +459,7 @@ html, body {
 
 .win-pivot, .density-group {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   padding: 2px;
   background: rgba(0, 0, 0, 0.28);
