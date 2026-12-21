@@ -73,13 +73,15 @@ impl DesktopHost {
     /// Connects to the compositor, selects and verifies the shell backend, and creates one
     /// wallpaper window per monitor (or only `config.target_monitor`).
     ///
-    /// `start_hidden` is accepted: Linux windows are not mapped until the renderer presents.
-    /// `span_all_monitors` is not supported yet.
+    /// `start_hidden` needs no work: a Wayland window is not mapped before the renderer's first
+    /// present, so it appears with that frame. `span_all_monitors` is not implemented: each
+    /// monitor keeps its own window, showing its own copy of the wallpaper, and a warning is
+    /// logged. (A client cannot position a window across outputs itself; the GNOME extension
     /// could, which is left for later.)
     ///
     /// # Errors
     ///
-    /// `Unsupported("span mode")`, `Unsupported("this Wayland compositor")`, `GnomeExtensionMissing`
+    /// `Unsupported("this Wayland compositor")`, `GnomeExtensionMissing`
     /// (before any window is created), `Wayland(..)` for connection problems and
     /// `NoMonitorsFound` when no (matching) output exists.
     pub fn new(config: DesktopHostConfig) -> Result<Self> {
@@ -92,9 +94,6 @@ impl DesktopHost {
         config: DesktopHostConfig,
         presence: impl FnOnce() -> Result<Box<dyn ShellBackend>>,
     ) -> Result<Self> {
-        if config.span_all_monitors {
-            return Err(DesktopHostError::Unsupported("span mode"));
-        }
         let backend = presence()?;
         let (conn, mut queue, mut state) = wayland::connect()?;
 
@@ -104,6 +103,11 @@ impl DesktopHost {
         let monitors = filter_target(monitors, config.target_monitor.as_deref());
         if monitors.is_empty() {
             return Err(DesktopHostError::NoMonitorsFound);
+        }
+        if config.span_all_monitors && config.target_monitor.is_none() && monitors.len() > 1 {
+            tracing::warn!(
+                "span mode is not implemented on Linux yet; each monitor shows its own copy"
+            );
         }
 
         let qh = queue.handle();
@@ -740,19 +744,6 @@ mod tests {
         assert!(matches!(
             result,
             Err(DesktopHostError::GnomeExtensionMissing)
-        ));
-    }
-
-    #[test]
-    fn span_mode_is_rejected_without_touching_anything() {
-        let config = DesktopHostConfig {
-            span_all_monitors: true,
-            ..DesktopHostConfig::default()
-        };
-        let result = DesktopHost::new_with(config, || panic!("presence must not run"));
-        assert!(matches!(
-            result,
-            Err(DesktopHostError::Unsupported("span mode"))
         ));
     }
 
