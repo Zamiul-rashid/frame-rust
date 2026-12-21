@@ -444,6 +444,7 @@
   "toast.folderNotFound": "未找到文件夹：{path}",
   "toast.importMissing": "文件不存在：{path}",
   "toast.settingsRecovered": "设置文件已损坏，已重置为默认值。原文件位于 {path}",
+  "toast.importUnsupported": "不支持的文件类型：{name}",
   "toast.imported": "已导入 {name}",
   "toast.importedCount": "已导入 {count} 张壁纸",
   "toast.importedFolder": "已导入文件夹 {name}",

@@ -2208,21 +2208,7 @@ impl UiApp {
                                 .parent()
                                 .map(std::path::Path::to_path_buf)
                                 .unwrap_or(chosen)
-                        } else if fname.ends_with(".model3.json")
-                            || frame_scene::VIDEO_EXTENSIONS.contains(&ext.as_str())
-                            || matches!(
-                                ext.as_str(),
-                                "gif"
-                                    | "png"
-                                    | "jpg"
-                                    | "jpeg"
-                                    | "webp"
-                                    | "bmp"
-                                    | "html"
-                                    | "htm"
-                                    | "exe"
-                            )
-                        {
+                        } else if is_importable_file(&chosen) {
                             chosen
                         } else {
                             continue;
@@ -2820,6 +2806,22 @@ impl UiApp {
                         }
                         return;
                     }
+                    if !is_importable_file(&chosen) {
+                        let name = chosen
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let message = self.tr_ui_fmt(
+                            "toast.importUnsupported",
+                            "Unsupported file type: {name}",
+                            &[("name", name.as_str())],
+                        );
+                        self.push_state_to_ui(Some(UiToast {
+                            kind: "error".into(),
+                            message,
+                        }));
+                        return;
+                    }
                     // If user picked `project.json` or `scene.pkg` inside a wallpaper folder, import the parent folder.
                     let import_target =
                         if chosen
@@ -3235,6 +3237,23 @@ impl UiApp {
     }
 }
 
+/// `true` for the single files that can be imported (archives are unpacked instead).
+fn is_importable_file(path: &std::path::Path) -> bool {
+    let lower = |part: Option<&std::ffi::OsStr>| {
+        part.map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let name = lower(path.file_name());
+    let ext = lower(path.extension());
+    matches!(name.as_str(), "project.json" | "scene.json")
+        || name.ends_with(".model3.json")
+        || frame_scene::VIDEO_EXTENSIONS.contains(&ext.as_str())
+        || matches!(
+            ext.as_str(),
+            "gif" | "png" | "jpg" | "jpeg" | "webp" | "bmp" | "html" | "htm" | "exe" | "pkg"
+        )
+}
+
 /// `true` once a whole rotation interval has passed (`0` minutes = rotation off).
 fn rotation_due(interval_mins: u32, since_choice: Duration) -> bool {
     interval_mins > 0 && since_choice >= Duration::from_secs(u64::from(interval_mins) * 60)
@@ -3361,6 +3380,24 @@ mod tests {
         ] {
             let s = settings(mode, default_monitor, &assigned);
             assert_eq!(rotation_targets(&s, None), [expected]);
+        }
+    }
+
+    #[test]
+    fn only_wallpaper_files_are_importable() {
+        for name in [
+            "a.MP4",
+            "a.wmv",
+            "a.png",
+            "index.html",
+            "project.json",
+            "scene.pkg",
+            "h.model3.json",
+        ] {
+            assert!(is_importable_file(std::path::Path::new(name)), "{name}");
+        }
+        for name in ["bad.rar", "notes.txt", "settings.json", "noextension"] {
+            assert!(!is_importable_file(std::path::Path::new(name)), "{name}");
         }
     }
 

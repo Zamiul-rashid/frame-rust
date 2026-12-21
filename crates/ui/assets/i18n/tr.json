@@ -445,6 +445,7 @@
   "toast.folderNotFound": "Klasör bulunamadı: {path}",
   "toast.importMissing": "Böyle bir dosya yok: {path}",
   "toast.settingsRecovered": "Ayarlar bozuktu ve sıfırlandı. Eski dosya: {path}",
+  "toast.importUnsupported": "Desteklenmeyen dosya türü: {name}",
   "toast.imported": "{name} içe aktarıldı",
   "toast.importedCount": "{count} duvar kağıdı içe aktarıldı",
   "toast.importedFolder": "{name} klasörü içe aktarıldı",
