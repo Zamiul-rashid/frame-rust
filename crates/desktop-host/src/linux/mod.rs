@@ -29,7 +29,7 @@ use std::fmt;
 use crate::{DesktopHostError, Result};
 
 pub use event::{NamedEvent, signal_named_event};
-pub use host::DesktopHost;
+pub use host::{DesktopHost, compositor_connection_lost};
 pub use monitor::enumerate_monitors;
 pub use process::{
     lower_process_priority_below_normal, lower_process_tree_priority_below_normal,

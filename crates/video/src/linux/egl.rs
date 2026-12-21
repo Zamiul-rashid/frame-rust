@@ -17,6 +17,75 @@ use crate::error::{Result, VideoError};
 /// `EGL_PLATFORM_WAYLAND_KHR` from `EGL_KHR_platform_wayland` / EGL 1.5.
 const EGL_PLATFORM_WAYLAND_KHR: egl::Enum = 0x31D8;
 
+/// `EGL_SUCCESS`: what `eglGetError` reports when a call failed without recording why.
+const EGL_SUCCESS: c_int = 0x3000;
+
+/// The EGL calls made after setup, resolved directly from `libEGL`.
+///
+/// `khronos-egl` panics when a call fails and `eglGetError` still reports `EGL_SUCCESS`, which is
+/// what `eglSwapBuffers` does once the compositor connection is gone. Presenting and teardown must
+/// survive that, so they use these pointers instead.
+struct LateCalls {
+    // Keeps the library mapped for the lifetime of the function pointers.
+    _lib: Library,
+    swap_buffers: unsafe extern "system" fn(*mut c_void, *mut c_void) -> u32,
+    make_current:
+        unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u32,
+    destroy_surface: unsafe extern "system" fn(*mut c_void, *mut c_void) -> u32,
+    destroy_context: unsafe extern "system" fn(*mut c_void, *mut c_void) -> u32,
+    terminate: unsafe extern "system" fn(*mut c_void) -> u32,
+    get_error: unsafe extern "system" fn() -> c_int,
+}
+
+impl LateCalls {
+    fn load() -> Result<Self> {
+        // SAFETY: Loading the system `libEGL`; only plain C functions are resolved.
+        let lib = ["libEGL.so.1", "libEGL.so"]
+            .iter()
+            .find_map(|name| unsafe { Library::new(*name) }.ok())
+            .ok_or_else(|| VideoError::Render("libEGL.so.1 could not be loaded".into()))?;
+        let missing =
+            |err: libloading::Error| VideoError::Render(format!("libEGL is incomplete: {err}"));
+        // SAFETY: The signatures match `egl.h`; `lib` is stored next to the pointers.
+        unsafe {
+            let swap_buffers = *lib.get(b"eglSwapBuffers\0").map_err(missing)?;
+            let make_current = *lib.get(b"eglMakeCurrent\0").map_err(missing)?;
+            let destroy_surface = *lib.get(b"eglDestroySurface\0").map_err(missing)?;
+            let destroy_context = *lib.get(b"eglDestroyContext\0").map_err(missing)?;
+            let terminate = *lib.get(b"eglTerminate\0").map_err(missing)?;
+            let get_error = *lib.get(b"eglGetError\0").map_err(missing)?;
+            Ok(Self {
+                _lib: lib,
+                swap_buffers,
+                make_current,
+                destroy_surface,
+                destroy_context,
+                terminate,
+                get_error,
+            })
+        }
+    }
+}
+
+/// Why presenting a frame failed.
+#[derive(Debug)]
+pub(crate) enum SwapError {
+    /// EGL gave no error code: the connection to the compositor is gone.
+    DisplayLost,
+    /// Any other `eglGetError` code.
+    Egl(c_int),
+}
+
+impl SwapError {
+    fn from_code(code: c_int) -> Self {
+        if code == EGL_SUCCESS {
+            Self::DisplayLost
+        } else {
+            Self::Egl(code)
+        }
+    }
+}
+
 /// `wl_egl_window_create(struct wl_surface*, int, int)`.
 type FnWindowCreate = unsafe extern "C" fn(*mut c_void, c_int, c_int) -> *mut c_void;
 /// `wl_egl_window_resize(struct wl_egl_window*, int, int, int, int)`.
@@ -71,6 +140,7 @@ impl WaylandEglLib {
 struct SharedDisplay {
     egl: egl::DynamicInstance<egl::EGL1_5>,
     display: egl::Display,
+    late: LateCalls,
     /// The `wl_display` pointer this display was created for (the registry key).
     key: usize,
 }
@@ -112,9 +182,15 @@ impl SharedDisplay {
             egl.get_platform_display(EGL_PLATFORM_WAYLAND_KHR, wl_display, &[egl::ATTRIB_NONE])
         }
         .map_err(|e| render_err("eglGetPlatformDisplay(wayland)", &e))?;
+        let late = LateCalls::load()?;
         egl.initialize(display)
             .map_err(|e| render_err("eglInitialize", &e))?;
-        let shared = Arc::new(Self { egl, display, key });
+        let shared = Arc::new(Self {
+            egl,
+            display,
+            late,
+            key,
+        });
         registry.push((key, Arc::downgrade(&shared)));
         Ok(shared)
     }
@@ -132,7 +208,8 @@ impl Drop for SharedDisplay {
             return;
         }
         registry.retain(|(k, _)| *k != self.key);
-        let _ = self.egl.terminate(self.display);
+        // SAFETY: `display` was initialized by `acquire` and has no other user left.
+        unsafe { (self.late.terminate)(self.display.as_ptr()) };
     }
 }
 
@@ -255,11 +332,15 @@ impl EglWindow {
     }
 
     /// Presents the back buffer (does not wait for the compositor with swap interval 0).
-    pub(crate) fn swap(&self) -> Result<()> {
-        self.shared
-            .egl
-            .swap_buffers(self.shared.display, self.surface)
-            .map_err(|e| VideoError::Render(format!("eglSwapBuffers: {e}")))
+    pub(crate) fn swap(&self) -> std::result::Result<(), SwapError> {
+        let late = &self.shared.late;
+        // SAFETY: `display` and `surface` are live handles owned by `self`.
+        if unsafe { (late.swap_buffers)(self.shared.display.as_ptr(), self.surface.as_ptr()) } != 0
+        {
+            return Ok(());
+        }
+        // SAFETY: `eglGetError` takes no arguments and reads this thread's error state.
+        Err(SwapError::from_code(unsafe { (late.get_error)() }))
     }
 
     /// Resizes the native window; EGL picks the new size up on the next swap.
@@ -287,13 +368,37 @@ impl EglWindow {
 
 impl Drop for EglWindow {
     fn drop(&mut self) {
-        let egl = &self.shared.egl;
-        let display = self.shared.display;
-        let _ = egl.make_current(display, None, None, None);
-        let _ = egl.destroy_surface(display, self.surface);
-        let _ = egl.destroy_context(display, self.context);
+        let late = &self.shared.late;
+        let display = self.shared.display.as_ptr();
+        let none = std::ptr::null_mut();
+        // SAFETY: `display`, `surface` and `context` are live handles owned by `self`; releasing
+        // the current context passes `EGL_NO_SURFACE` and `EGL_NO_CONTEXT` (null). Failures are
+        // ignored: there is nothing left to do with them.
+        unsafe {
+            (late.make_current)(display, none, none, none);
+            (late.destroy_surface)(display, self.surface.as_ptr());
+            (late.destroy_context)(display, self.context.as_ptr());
+        }
         // SAFETY: The EGL surface is gone, so nothing references the `wl_egl_window` anymore.
         unsafe { (self.wl_egl.destroy)(self.wl_window.as_ptr()) };
         // The display itself is terminated by `SharedDisplay::drop` when the last window is gone.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_without_an_error_code_means_the_display_is_lost() {
+        assert!(matches!(
+            SwapError::from_code(EGL_SUCCESS),
+            SwapError::DisplayLost
+        ));
+        // `EGL_BAD_SURFACE`.
+        assert!(matches!(
+            SwapError::from_code(0x300D),
+            SwapError::Egl(0x300D)
+        ));
     }
 }

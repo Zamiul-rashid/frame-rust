@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::egl::EglWindow;
+use super::egl::{EglWindow, SwapError};
 use crate::error::{Result, VideoError};
 use crate::mpv_ffi::{
     MPV_RENDER_UPDATE_FRAME, MpvLibrary, MpvOpenglFbo, MpvOpenglInitParams, MpvRenderParam,
@@ -380,11 +380,23 @@ fn render_main(input: ThreadInput, shared: Arc<RenderShared>, ready: mpsc::Sende
             egl.resize(size.0, size.1);
         }
         let flags = context.update();
-        if (resized || flags & MPV_RENDER_UPDATE_FRAME != 0)
-            && let Err(err) = context.render(size.0, size.1).and_then(|()| egl.swap())
-        {
-            tracing::error!(error = %err, "video rendering failed; stopping the render thread");
-            break;
+        if resized || flags & MPV_RENDER_UPDATE_FRAME != 0 {
+            if let Err(err) = context.render(size.0, size.1) {
+                tracing::error!(error = %err, "video rendering failed; stopping the render thread");
+                break;
+            }
+            match egl.swap() {
+                Ok(()) => {}
+                // The owner of the Wayland connection reports this and shuts the player down.
+                Err(SwapError::DisplayLost) => {
+                    tracing::debug!("the display is gone; stopping the render thread");
+                    break;
+                }
+                Err(SwapError::Egl(code)) => {
+                    tracing::error!(code, "eglSwapBuffers failed; stopping the render thread");
+                    break;
+                }
+            }
         }
     }
     // `context` drops first (callback cleared, render context freed with GL current), then `egl`.
