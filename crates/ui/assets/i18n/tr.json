@@ -598,6 +598,16 @@
   "yt.urlLabel": "YouTube Video Bağlantısı",
   "yt.urlPlaceholder": "https://www.youtube.com/watch?v=...  veya  https://youtu.be/...",
   "yt.working": "Çalışıyor…",
+  "linux.inspector.openFolderTitle": "Dosya Yöneticisinde Aç",
+  "linux.settings.startWindows": "Oturum açılışında başlat",
+  "linux.ob.startWindows": "Oturum açılışında başlat",
+  "linux.settings.pauseBatterySaver": "Güç tasarrufu modunda duraklat",
+  "linux.ob.pauseBatterySaver": "Güç tasarrufu modunda duraklat",
+  "linux.yt.libmpvMissing": "libmpv bulunamadı (İndirme çalışır; Doğrudan Akış için libmpv gerekir).",
+  "linux.yt.libmpvNote": "Doğrudan akış için <code>libmpv.so.2</code> gerekir (bulunamadı). Dağıtımınızın libmpv paketini kurun veya kısa videolar için <strong>İndir ve Kaydet</strong> seçeneğini kullanın.",
+  "linux.yt.toolMissingDetail": "yt-dlp'yi paket yöneticiniz veya pipx ile kurun, PATH'e ya da ~/.local/bin içine koyun veya FRAME_YTDLP_PATH ayarlayın, ardından Araçları Yeniden Denetle'ye tıklayın. frame-rust yt-dlp içermez.",
+  "linux.yt.downloadFromGithubTitle": "Resmî yt-dlp GitHub Sürümler sayfasını aç",
   "linux.toast.autostartEnabled": "Oturum açılışında başlatma açıldı",
-  "linux.toast.autostartDisabled": "Oturum açılışında başlatma kapatıldı"
+  "linux.toast.autostartDisabled": "Oturum açılışında başlatma kapatıldı",
+  "linux.header.importTitle": "Yerel video, görsel, web, sahne veya Live2D (.model3.json) duvar kağıdı ekle"
 }

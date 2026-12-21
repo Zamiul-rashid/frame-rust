@@ -30,9 +30,9 @@
   --status-paused: #fce100;
   --status-error: #ff99a4;
 
-  --font-display: "Segoe UI Variable Display", "Segoe UI", sans-serif;
-  --font-ui: "Segoe UI Variable Text", "Segoe UI", sans-serif;
-  --font-mono: "Cascadia Mono", "Consolas", monospace;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Ubuntu Sans", "Ubuntu", "Cantarell", "Noto Sans", "DejaVu Sans", sans-serif;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Ubuntu Sans", "Ubuntu", "Cantarell", "Noto Sans", "DejaVu Sans", sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", "Ubuntu Sans Mono", "Ubuntu Mono", "Noto Sans Mono", "DejaVu Sans Mono", monospace;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -2312,3 +2312,16 @@ html, body {
   .yt-preview-layout { flex-direction: column; }
   .yt-thumb-wrap { width: 100%; }
 }
+
+/* WebKitGTK paints native <select> boxes with the GTK theme, which leaves light text on a
+   light box. Draw them ourselves, with an inline chevron. */
+html[data-platform="linux"] select,
+html[data-platform="linux"] select:hover {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 28px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23c9ced6' stroke-width='1.4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+

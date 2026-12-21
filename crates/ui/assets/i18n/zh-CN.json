@@ -543,6 +543,16 @@
   "workshop.subscribers": "{count} 订阅",
   "workshop.subscribersPlaceholder": "0 订阅",
   "workshop.title": "Steam 创意工坊",
+  "linux.inspector.openFolderTitle": "在文件管理器中打开",
+  "linux.settings.startWindows": "登录时启动",
+  "linux.ob.startWindows": "登录时启动",
+  "linux.settings.pauseBatterySaver": "使用节能模式时暂停",
+  "linux.ob.pauseBatterySaver": "使用节能模式时暂停",
+  "linux.yt.libmpvMissing": "未找到 libmpv（可以下载；直接串流需要 libmpv）。",
+  "linux.yt.libmpvNote": "直接串流需要 <code>libmpv.so.2</code>（未找到）。请安装发行版的 libmpv 软件包，或对较短的视频使用<strong>下载并保存</strong>。",
+  "linux.yt.toolMissingDetail": "请使用软件包管理器或 pipx 安装 yt-dlp，放在 PATH 或 ~/.local/bin 中，或设置 FRAME_YTDLP_PATH，然后点击重新检查工具。frame-rust 不附带 yt-dlp。",
+  "linux.yt.downloadFromGithubTitle": "打开 yt-dlp 官方 GitHub 发布页面",
   "linux.toast.autostartEnabled": "已开启登录时启动",
-  "linux.toast.autostartDisabled": "已关闭登录时启动"
+  "linux.toast.autostartDisabled": "已关闭登录时启动",
+  "linux.header.importTitle": "添加本地视频、图片、网页、场景或 Live2D (.model3.json) 壁纸"
 }
