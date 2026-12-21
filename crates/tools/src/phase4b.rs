@@ -595,6 +595,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     let mut priority_lowered = false;
     let mut windows_revealed = ready_event.is_none();
     let mut next_frame = Instant::now();
+    let mut unpainted = crate::unpainted_monitors(&host);
     let mut prev_lbutton_down = false;
     let mut prev_cursor_xy: Option<(i32, i32)> = None;
     // Enable hardware-latched Raw Input button capture on-demand for interactive scenes
@@ -704,8 +705,22 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
             if !ev.topology_diff.is_empty() || ev.explorer_reattached {
                 if let Some(ref mut b) = bundle_opt {
                     b.sync_with_host(&host)?;
+                } else if cfg!(target_os = "linux") {
+                    // Unloaded by the free-memory pause: reload to paint the changed monitors;
+                    // the pause branch below unloads again.
+                    let mut rebuilt = SceneRenderBundle::build(
+                        &host,
+                        gpu_cfg,
+                        &scene_path,
+                        we_assets.as_deref(),
+                        preset_dir.as_deref(),
+                    )?;
+                    let _ = rebuilt.renderer.take_sound_specs();
+                    bundle_opt = Some(rebuilt);
+                    media_rev = 0;
                 }
                 static_frame_painted = false;
+                unpainted = crate::unpainted_monitors(&host);
             }
             if bundle_opt.as_ref().is_some_and(|b| b.gpu.is_device_lost()) {
                 println!("GPU device lost detected; recreating scene GPU context...");
@@ -721,17 +736,25 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
                 let _ = rebuilt.renderer.take_sound_specs();
                 bundle_opt = Some(rebuilt);
                 static_frame_painted = false;
+                unpainted = crate::unpainted_monitors(&host);
             }
             if manual_paused || ev.all_monitors_paused() {
                 let since = *paused_since.get_or_insert(now);
-                if !windows_revealed {
+                if !windows_revealed || !unpainted.is_empty() {
                     // Paint one initial frame even if another window is maximized so the
                     // replacement wallpaper is already visible underneath before retiring the old worker.
                     if let Some(ref b) = bundle_opt {
                         for win in host.windows() {
                             let dev = &win.monitor().device_name;
-                            if let Some(surf) = b.surfaces.get(dev) {
-                                let _ = surf.render_scene_frame(&b.gpu, &b.renderer, 0.0, None);
+                            if windows_revealed && !unpainted.contains(dev) {
+                                continue;
+                            }
+                            if let Some(surf) = b.surfaces.get(dev)
+                                && surf
+                                    .render_scene_frame(&b.gpu, &b.renderer, sim_time_sec, None)
+                                    .is_ok()
+                            {
+                                unpainted.remove(dev);
                             }
                         }
                     }
@@ -917,7 +940,9 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
             let dev = &win.monitor().device_name;
             if events.pause_states.get(dev).is_some_and(|r| r.is_paused()) {
                 all_rendered = false;
-                continue;
+                if !unpainted.contains(dev) {
+                    continue;
+                }
             }
             let cursor_norm = cursor.as_ref().and_then(|c| {
                 if c.monitor_device == *dev {
@@ -928,7 +953,10 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
             });
             if let Some(surf) = bundle.surfaces.get(dev) {
                 match surf.render_scene_frame(&bundle.gpu, &bundle.renderer, elapsed, cursor_norm) {
-                    Ok(()) => any_rendered = true,
+                    Ok(()) => {
+                        any_rendered = true;
+                        unpainted.remove(dev);
+                    }
                     Err(err) => {
                         all_rendered = false;
                         eprintln!("Monitor {dev} render warning: {err}");

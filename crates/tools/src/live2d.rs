@@ -450,6 +450,7 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
     let mut manual_paused = false;
     let mut was_all_paused = false;
     let mut windows_revealed = false;
+    let mut unpainted = crate::unpainted_monitors(&host);
     let mut rendered_frames: u64 = 0;
     let mut prev_lbutton_down = false;
 
@@ -491,6 +492,7 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
                                 bg_image.as_deref(),
                                 alignment,
                             )?;
+                            unpainted = crate::unpainted_monitors(&host);
                         }
                         TrayCommand::Exit => {
                             stop_flag.store(true, Ordering::Release);
@@ -509,12 +511,13 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
             }
             if !ev.topology_diff.is_empty() {
                 bundle.sync_with_host(&host)?;
+                unpainted = crate::unpainted_monitors(&host);
             }
 
             let all_paused = manual_paused
                 || (!ev.pause_states.is_empty() && ev.pause_states.values().all(|r| r.is_paused()));
             // Paint 1 initial frame before pausing so the desktop is never blank on maximized start.
-            if all_paused && windows_revealed {
+            if all_paused && windows_revealed && unpainted.is_empty() {
                 if !was_all_paused {
                     was_all_paused = true;
                     bundle.gpu.wait_idle();
@@ -573,12 +576,18 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
         let mut need_rebuild = false;
         for win in host.windows() {
             let dev = &win.monitor().device_name;
-            if windows_revealed && ev.pause_states.get(dev).is_some_and(|r| r.is_paused()) {
+            if windows_revealed
+                && ev.pause_states.get(dev).is_some_and(|r| r.is_paused())
+                && !unpainted.contains(dev)
+            {
                 continue;
             }
             if let Some(ms) = bundle.surfaces.get(dev) {
                 match ms.render_live2d_frame(&bundle.gpu, &mut bundle.renderer) {
-                    Ok(()) => rendered_frames += 1,
+                    Ok(()) => {
+                        rendered_frames += 1;
+                        unpainted.remove(dev);
+                    }
                     Err(RenderError::SurfaceAcquire(SurfaceAcquireFailure::Lost)) => {
                         need_rebuild = true;
                         break;
@@ -603,6 +612,7 @@ pub(crate) fn cmd_run_live2d(args: &[String]) -> Result<(), String> {
                 bg_image.as_deref(),
                 alignment,
             )?;
+            unpainted = crate::unpainted_monitors(&host);
         }
     }
 
