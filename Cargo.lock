@@ -1104,6 +1104,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tracing",
+ "webkit2gtk",
  "windows 0.62.2",
  "wry",
 ]
