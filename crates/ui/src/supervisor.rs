@@ -730,12 +730,17 @@ fn read_last_worker_error_line() -> Option<String> {
         .find(|l| !l.is_empty())
         .map(|line| {
             let trimmed = line.strip_prefix("Error:").unwrap_or(line).trim();
-            if trimmed.len() > 160 {
-                format!("{}…", &trimmed[..157])
-            } else {
-                trimmed.to_string()
-            }
+            shorten_error_line(trimmed)
         })
+}
+
+/// Cuts an error line longer than 160 bytes to at most 157, never inside a character.
+fn shorten_error_line(line: &str) -> String {
+    if line.len() <= 160 {
+        return line.to_string();
+    }
+    let end = (0..=157).rfind(|&i| line.is_char_boundary(i)).unwrap_or(0);
+    format!("{}…", &line[..end])
 }
 
 fn terminate_slot(slot: &mut WorkerSlot) {
@@ -796,6 +801,19 @@ pub fn resolve_worker_executable() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_error_lines_are_cut_at_a_character_boundary() {
+        assert_eq!(shorten_error_line("short"), "short");
+        let ascii = "a".repeat(200);
+        assert_eq!(shorten_error_line(&ascii), format!("{}…", &ascii[..157]));
+        // Byte 157 falls inside the two-byte letter.
+        let cyrillic = "ы".repeat(100);
+        assert_eq!(
+            shorten_error_line(&cyrillic),
+            format!("{}…", "ы".repeat(78))
+        );
+    }
 
     #[test]
     fn supervisor_initializes_job_object_and_reports_stopped_status() {
