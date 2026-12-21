@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=frame-rust
+GenericName=Live Wallpaper Manager
+Comment=Browse and apply animated desktop wallpapers
+Exec=frame-rust
+Icon=io.github.frame_rust.Manager
+Terminal=false
+Categories=Utility;
+Keywords=wallpaper;live;animated;background;desktop;
+StartupNotify=true
+StartupWMClass=io.github.frame_rust.Manager

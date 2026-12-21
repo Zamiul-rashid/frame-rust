@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.frame_rust.Manager</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>frame-rust</name>
+  <summary>Animated desktop wallpapers</summary>
+  <description>
+    <p>
+      frame-rust plays scene, video, GIF, image and Live2D wallpapers behind the desktop
+      icons on Wayland. Linux support is experimental. On GNOME the bundled Shell extension
+      must be enabled, after logging out and back in once.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.frame_rust.Manager.desktop</launchable>
+  <url type="homepage">https://github.com/aliumutidiz/frame-rust</url>
+  <url type="bugtracker">https://github.com/aliumutidiz/frame-rust/issues</url>
+  <developer id="io.github.frame_rust">
+    <name>frame-rust contributors</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>
