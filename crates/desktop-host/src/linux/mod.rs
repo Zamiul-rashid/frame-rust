@@ -8,6 +8,7 @@
 //! Free functions return a neutral value or `Unsupported`.
 
 mod backend;
+mod event;
 mod gnome;
 mod host;
 mod layer_shell;
@@ -21,6 +22,7 @@ use std::fmt;
 
 use crate::{DesktopHostError, Result};
 
+pub use event::{NamedEvent, signal_named_event};
 pub use host::DesktopHost;
 pub use monitor::enumerate_monitors;
 pub use unsupported::{EmbeddedAppWallpaper, Synthetic24h2Host, SystemTrayIcon};
@@ -109,11 +111,6 @@ pub fn poll_left_mouse_button() -> (bool, bool) {
 /// Returns `false`: DPI awareness is a Windows process setting with no Linux counterpart.
 pub fn enable_per_monitor_dpi_awareness() -> bool {
     false
-}
-
-/// No-op: the ready-signal mechanism for Linux workers is decided in a later slice.
-pub fn signal_named_event(name: &str) {
-    let _ = name;
 }
 
 /// No-op: working-set trimming is a Windows memory-manager hint.
