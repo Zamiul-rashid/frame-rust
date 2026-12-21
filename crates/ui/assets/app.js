@@ -574,7 +574,9 @@
     el.className = `toast is-${kind || "info"}`;
     el.textContent = message;
     if (state.toastTimer) clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(() => { el.hidden = true; }, 3600);
+    // A worker's failure reason is long; on Linux it stays up long enough to read.
+    const linuxError = kind === "error" && document.documentElement.dataset.platform === "linux";
+    state.toastTimer = setTimeout(() => { el.hidden = true; }, linuxError ? 15000 : 3600);
   }
 
 
@@ -1651,9 +1653,18 @@
     } else if (state.status.state === "error") {
       title.textContent = t("status.workerError", "Worker error");
       meta.textContent = t("status.err", "ERR");
+      if (document.documentElement.dataset.platform === "linux" && state.status.lastError) {
+        meta.textContent = state.status.lastError;
+      }
     } else {
       title.textContent = t("status.noWallpaper", "No wallpaper");
       meta.textContent = t("status.idle", "Idle");
+    }
+
+    if (document.documentElement.dataset.platform === "linux") {
+      const failure = state.status.state === "error" ? state.status.lastError || "" : "";
+      meta.classList.toggle("is-error", Boolean(failure));
+      document.getElementById("live-pill").title = failure;
     }
 
     btnPause.disabled = !hasActive;

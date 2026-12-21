@@ -2337,3 +2337,9 @@ html[data-platform="linux"] .header-tab-row {
   overflow-y: visible;
 }
 
+:root[data-platform="linux"] .live-meta.is-error {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
