@@ -1,0 +1,647 @@
+//! One WebKitGTK web view in its own GTK3 Wayland window: the Linux [`WebWallpaperView`].
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gtk::prelude::*;
+use raw_window_handle::HasWindowHandle;
+use serde_json::Value;
+use webkit2gtk::{
+    HardwareAccelerationPolicy, LoadEvent, PermissionRequestExt, PolicyDecisionExt,
+    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt,
+    URIResponseExt, WebViewExt,
+};
+use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
+
+use super::context::seed_view;
+use super::server::AssetServer;
+use super::{init_gtk, layer, pump_events_for};
+use crate::error::{Result, WebError};
+use crate::host::{WebIpcMessage, WebWallpaperConfig};
+use crate::shim::{
+    MediaPlaybackState, MediaPropertiesEvent, MediaThumbnailEvent, MediaTimelineEvent,
+    build_apply_general_properties_js, build_apply_user_properties_js, build_audio_dispatch_js,
+    build_directory_files_js, build_media_properties_js, build_media_thumbnail_js,
+    build_preload_shim_js_with_options, build_resolve_random_file_js, build_set_paused_js,
+    project_properties_to_js_map,
+};
+
+/// How many times a crashed web process is reloaded before the view is left blank.
+const MAX_CRASH_RELOADS: u32 = 3;
+
+/// Runs before the shim: reports the `devicePixelRatio` the shim is about to capture, keeps the
+/// unpaced `requestAnimationFrame`, and pauses media that starts while the host has paused.
+const HOST_PRELOAD_JS: &str = r#"
+(function() {
+  if (window.__frameNativeRaf) return;
+  window.__frameNativeRaf = window.requestAnimationFrame.bind(window);
+  window.ipc && window.ipc.postMessage(JSON.stringify({ type: "frameHost", dpr: window.devicePixelRatio }));
+  document.addEventListener("play", function(e) {
+    if (window.__frameHostPaused && e.target && e.target.pause) {
+      e.target.dataset.__frameWasPlaying = "1";
+      e.target.pause();
+    }
+  }, true);
+})();
+"#;
+
+/// Asks the page to report once it has drawn a frame.
+const PRESENTED_PROBE_JS: &str = r#"
+window.__frameNativeRaf && window.__frameNativeRaf(function() {
+  window.__frameNativeRaf(function() {
+    window.ipc.postMessage(JSON.stringify({ type: "frameHost", presented: true }));
+  });
+});
+"#;
+
+/// Largest distance, in logical pixels, between a monitor origin and its GDK counterpart.
+const MONITOR_MATCH_TOLERANCE: i32 = 8;
+
+/// What the page reports about itself.
+#[derive(Debug, Default)]
+struct PageState {
+    /// Native `devicePixelRatio` of the current document, times 1000; 0 until reported.
+    dpr_milli: AtomicU32,
+    presented: AtomicBool,
+}
+
+impl PageState {
+    /// Consumes a `frameHost` message; returns `false` for anything else.
+    fn record(&self, body: &str) -> bool {
+        let Ok(val) = serde_json::from_str::<Value>(body) else {
+            return false;
+        };
+        if val.get("type").and_then(Value::as_str) != Some("frameHost") {
+            return false;
+        }
+        if let Some(dpr) = val.get("dpr").and_then(Value::as_f64) {
+            let milli = (dpr.clamp(0.1, 16.0) * 1000.0).round() as u32;
+            self.dpr_milli.store(milli, Ordering::Release);
+        }
+        if val.get("presented").and_then(Value::as_bool) == Some(true) {
+            self.presented.store(true, Ordering::Release);
+        }
+        true
+    }
+}
+
+/// The script that pauses or resumes a page, including `<audio>` elements.
+fn pause_js(paused: bool) -> String {
+    let audio = if paused {
+        r#"if (!a.paused) { a.dataset.__frameWasPlaying = "1"; a.pause(); }"#
+    } else {
+        r#"if (a.dataset.__frameWasPlaying === "1") { delete a.dataset.__frameWasPlaying; a.play().catch(function() {}); }"#
+    };
+    format!(
+        "window.__frameHostPaused = {paused}; {} document.querySelectorAll(\"audio\").forEach(function(a) {{ {audio} }});",
+        build_set_paused_js(paused)
+    )
+}
+
+/// Limits `js` to documents of `origin`, so host data never reaches a page navigated elsewhere.
+fn only_on_origin(origin: &str, js: &str) -> String {
+    format!("if (window.location.origin === \"{origin}\") {{\n{js}\n}}")
+}
+
+/// The monitor a Linux web wallpaper window is placed on.
+#[derive(Debug, Clone)]
+pub struct LinuxMonitorTarget {
+    /// Connector name (for example `DP-1`); the GNOME extension reads it from the window title.
+    pub connector: String,
+    /// Logical (compositor) position of the monitor's top-left corner.
+    pub logical_origin: (i32, i32),
+    /// `true` places the window with `wlr-layer-shell` instead of as an `xdg_toplevel`.
+    pub layer_shell: bool,
+    /// Lets the wallpaper navigate itself to an `https://` website
+    /// (`AppSettings::allow_web_redirects`). The remote page gets no IPC, host data or assets.
+    pub allow_web_redirects: bool,
+}
+
+/// Converts physical pixels to logical window units for a monitor scale factor.
+fn logical_extent(physical: u32, dpi_scale: f32) -> i32 {
+    ((physical as f32 / dpi_scale.max(0.5)).round() as i32).max(1)
+}
+
+/// Parses one `window.ipc.postMessage` body from the shim.
+fn parse_ipc_message(body: &str) -> Vec<WebIpcMessage> {
+    let Ok(val) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let text = |key: &str| {
+        val.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    match val.get("type").and_then(Value::as_str) {
+        Some("domReady") => {
+            let cross_origin = val
+                .get("hasCrossOriginIframe")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut out = Vec::new();
+            if cross_origin {
+                out.push(WebIpcMessage::CrossOriginIframe);
+            }
+            out.push(WebIpcMessage::DomReady);
+            out
+        }
+        Some("crossOriginIframe") => vec![WebIpcMessage::CrossOriginIframe],
+        Some("listenerRegistered") => {
+            vec![WebIpcMessage::ListenerRegistered { kind: text("kind") }]
+        }
+        Some("requestRandomFile") => vec![WebIpcMessage::RequestRandomFile {
+            id: val.get("id").and_then(Value::as_u64).unwrap_or(0),
+            property_name: text("propertyName"),
+        }],
+        _ => Vec::new(),
+    }
+}
+
+/// Returns the index of the origin closest to `wanted`, within [`MONITOR_MATCH_TOLERANCE`].
+fn closest_origin(wanted: (i32, i32), origins: &[(i32, i32)]) -> Option<usize> {
+    let distance = |o: &(i32, i32)| (o.0 - wanted.0).abs().max((o.1 - wanted.1).abs());
+    (0..origins.len())
+        .min_by_key(|&i| distance(&origins[i]))
+        .filter(|&i| distance(&origins[i]) <= MONITOR_MATCH_TOLERANCE)
+}
+
+/// Finds the GDK monitor at logical `origin` (GDK3 does not expose connector names).
+fn gdk_monitor_at(origin: (i32, i32)) -> Option<gtk::gdk::Monitor> {
+    let display = gtk::gdk::Display::default()?;
+    let monitors: Vec<_> = (0..display.n_monitors())
+        .filter_map(|i| display.monitor(i))
+        .collect();
+    let origins: Vec<_> = monitors
+        .iter()
+        .map(|m| (m.geometry().x(), m.geometry().y()))
+        .collect();
+    let found = closest_origin(origin, &origins).map(|i| monitors[i].clone());
+    if found.is_none() {
+        tracing::warn!(
+            ?origin,
+            ?origins,
+            "no GDK monitor matches; the compositor picks one"
+        );
+    }
+    found
+}
+
+/// Hosted WebKitGTK view rendering a Wallpaper Engine HTML/JS wallpaper on one monitor.
+pub struct WebWallpaperView {
+    // Field declaration order matters: drop `webview` before `window`.
+    webview: WebView,
+    _seed: webkit2gtk::WebView,
+    _assets: Arc<AssetServer>,
+    window: gtk::Window,
+    /// Physical size of the monitor, the space cursor positions are in.
+    width: Cell<u32>,
+    height: Cell<u32>,
+    dpi_scale: f32,
+    paused: bool,
+    muted: bool,
+    wants_audio: bool,
+    wants_media: bool,
+    needs_media_resync: bool,
+    ipc_inbox: Arc<Mutex<Vec<WebIpcMessage>>>,
+    directory_bindings: BTreeMap<String, PathBuf>,
+    random_counter: usize,
+    page: Arc<PageState>,
+    /// Properties applied after creation, sent again when the page reloads.
+    user_properties: RefCell<BTreeMap<String, Value>>,
+    general_properties: RefCell<Option<(u32, String)>>,
+}
+
+impl WebWallpaperView {
+    /// Always fails on Linux: a Wayland surface cannot parent the web view. Use
+    /// [`Self::build_for_monitor`].
+    pub fn build_for_window<W: HasWindowHandle>(
+        parent_window: &W,
+        config: WebWallpaperConfig,
+    ) -> Result<Self> {
+        let _ = (parent_window, config);
+        Err(WebError::Unsupported(
+            "embedding a web view in another window on Linux",
+        ))
+    }
+
+    /// Creates the wallpaper window for `target` and loads the wallpaper in it.
+    pub fn build_for_monitor(
+        target: &LinuxMonitorTarget,
+        config: WebWallpaperConfig,
+    ) -> Result<Self> {
+        let entry_disk = config.root_dir.join(&config.entry_file);
+        if !entry_disk.is_file() {
+            return Err(WebError::EntryNotFound(entry_disk));
+        }
+        init_gtk()?;
+
+        let user_props = config
+            .project
+            .as_ref()
+            .map(project_properties_to_js_map)
+            .unwrap_or_default();
+        let user_json = serde_json::to_string(&Value::Object(user_props))
+            .map_err(|e| WebError::Serialization(e.to_string()))?;
+        let general_json = serde_json::to_string(&serde_json::json!({
+            "fps": config.target_fps,
+            "language": config.language,
+            "__frameMuted": config.muted,
+        }))
+        .map_err(|e| WebError::Serialization(e.to_string()))?;
+        let shim_js = build_preload_shim_js_with_options(
+            &user_json,
+            &general_json,
+            f32::from(config.render_scale_percent.clamp(50, 100)) / 100.0,
+            !config.high_perf_gpu,
+        );
+
+        // Fails, before any window exists, when the sandbox cannot start.
+        let assets = AssetServer::shared(&config.root_dir)?;
+        let seed = seed_view(assets.id())?;
+
+        let dpi_scale = config.dpi_scale.max(0.5);
+        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        window.set_title(&format!("frame-rust-wallpaper@{}", target.connector));
+        window.set_decorated(false);
+        window.set_accept_focus(false);
+        window.set_focus_on_map(false);
+        window.set_default_size(
+            logical_extent(config.width, dpi_scale),
+            logical_extent(config.height, dpi_scale),
+        );
+        // The window goes away only with the view.
+        window.connect_delete_event(|_, _| gtk::glib::Propagation::Stop);
+        if target.layer_shell {
+            layer::make_background(&window, gdk_monitor_at(target.logical_origin).as_ref())?;
+        }
+
+        let origin = assets.origin();
+        let preload_js = only_on_origin(
+            origin.trim_end_matches('/'),
+            &format!("{HOST_PRELOAD_JS}{shim_js}"),
+        );
+        let page: Arc<PageState> = Arc::default();
+        let page_sink = Arc::clone(&page);
+        let ipc_origin = origin.clone();
+
+        let ipc_inbox: Arc<Mutex<Vec<WebIpcMessage>>> = Arc::default();
+        let ipc_sink = Arc::clone(&ipc_inbox);
+        let webview = WebViewBuilder::new()
+            // Replaces wry's own context with the folder's sandboxed one.
+            .with_incognito(true)
+            .with_related_view(seed.clone())
+            .with_background_color((0, 0, 0, 255))
+            .with_autoplay(true)
+            .with_focused(false)
+            .with_devtools(config.devtools)
+            .with_initialization_script(&preload_js)
+            .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Deny)
+            .with_ipc_handler(move |req| {
+                // The request URI is the page's current address.
+                if !req.uri().to_string().starts_with(&ipc_origin) {
+                    return;
+                }
+                if page_sink.record(req.body()) {
+                    return;
+                }
+                if let Ok(mut guard) = ipc_sink.lock() {
+                    guard.extend(parse_ipc_message(req.body()));
+                }
+            })
+            .build_gtk(&window)
+            .map_err(|e| WebError::WebView(e.to_string()))?;
+
+        webview
+            .load_url(&assets.entry_url(&config.entry_file))
+            .map_err(|e| WebError::WebView(e.to_string()))?;
+
+        window.show_all();
+        pump_events_for(Duration::ZERO);
+
+        tracing::info!(
+            origin = %assets.origin(),
+            entry = %config.entry_file,
+            connector = %target.connector,
+            width = config.width,
+            height = config.height,
+            "initialized WebKitGTK wallpaper"
+        );
+
+        Ok(Self {
+            webview,
+            _seed: seed,
+            _assets: assets,
+            window,
+            width: Cell::new(config.width.max(1)),
+            height: Cell::new(config.height.max(1)),
+            dpi_scale,
+            paused: false,
+            muted: config.muted,
+            wants_audio: false,
+            wants_media: false,
+            needs_media_resync: false,
+            ipc_inbox,
+            directory_bindings: BTreeMap::new(),
+            random_counter: 0,
+            page,
+            user_properties: RefCell::default(),
+            general_properties: RefCell::default(),
+        })
+    }
+
+    /// Resizes the window to the monitor's physical size (at the current DPI scale).
+    pub fn resize(&self, width: u32, height: u32) -> Result<()> {
+        self.width.set(width.max(1));
+        self.height.set(height.max(1));
+        self.window.resize(
+            logical_extent(width, self.dpi_scale),
+            logical_extent(height, self.dpi_scale),
+        );
+        Ok(())
+    }
+
+    /// Updates the monitor DPI scale factor after a display scaling change.
+    pub fn set_dpi_scale(&mut self, dpi_scale: f32) {
+        self.dpi_scale = dpi_scale.max(0.5);
+    }
+
+    /// Pauses or resumes the wallpaper through the shim (`setPaused`, `requestAnimationFrame`,
+    /// timers, media and CSS animations); the last frame stays on screen.
+    pub fn set_paused(&mut self, paused: bool) -> Result<()> {
+        if self.paused == paused {
+            return Ok(());
+        }
+        // Carries no host data, so it may also reach a redirected page to pause its audio.
+        self.run_script(&pause_js(paused))?;
+        self.paused = paused;
+        if !paused {
+            self.needs_media_resync = true;
+        }
+        Ok(())
+    }
+
+    /// Returns whether this web wallpaper is currently paused.
+    #[must_use]
+    pub const fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Returns `true` if the web page called `window.wallpaperRegisterAudioListener`.
+    #[must_use]
+    pub const fn wants_audio(&self) -> bool {
+        self.wants_audio
+    }
+
+    /// Returns `true` if the web page called any `window.wallpaperRegisterMedia*Listener`.
+    #[must_use]
+    pub const fn wants_media(&self) -> bool {
+        self.wants_media
+    }
+
+    /// Returns `true` once after `DomReady`, late media listener registration, or unpausing.
+    pub const fn take_media_resync_needed(&mut self) -> bool {
+        let flag = self.needs_media_resync;
+        self.needs_media_resync = false;
+        flag
+    }
+
+    /// Mutes or unmutes the whole view (`WebKitWebView:is-muted`) and the page's media.
+    pub fn set_muted(&mut self, muted: bool) {
+        if self.muted == muted {
+            return;
+        }
+        self.muted = muted;
+        self.webview.webview().set_is_muted(muted);
+        let _ = self.eval(&format!(
+            "window.__frameBridge && window.__frameBridge.setMuted({muted});"
+        ));
+    }
+
+    /// Binds a local folder to a `directory` user property (`ondemand` / `fetchall`).
+    pub fn bind_directory_property(&mut self, property_name: impl Into<String>, dir: PathBuf) {
+        self.directory_bindings.insert(property_name.into(), dir);
+    }
+
+    /// Drains queued IPC messages (answering `requestRandomFile`) and returns them.
+    pub fn pump_ipc(&mut self) -> Vec<WebIpcMessage> {
+        pump_events_for(Duration::ZERO);
+        let messages = {
+            let Ok(mut guard) = self.ipc_inbox.lock() else {
+                return Vec::new();
+            };
+            std::mem::take(&mut *guard)
+        };
+        for msg in &messages {
+            match msg {
+                WebIpcMessage::DomReady => {
+                    self.needs_media_resync = true;
+                    self.restore_state();
+                }
+                WebIpcMessage::CrossOriginIframe => {}
+                WebIpcMessage::ListenerRegistered { kind } => match kind.as_str() {
+                    "audio" => self.wants_audio = true,
+                    "media" => {
+                        self.wants_media = true;
+                        self.needs_media_resync = true;
+                    }
+                    _ => {}
+                },
+                WebIpcMessage::RequestRandomFile { id, property_name } => {
+                    let picked = self.pick_random_file(property_name).unwrap_or_default();
+                    if let Ok(js) = build_resolve_random_file_js(*id, property_name, &picked) {
+                        let _ = self.eval(&js);
+                    }
+                }
+            }
+        }
+        messages
+    }
+
+    /// Returns `true` once a page has loaded and drawn a frame (never while hidden).
+    #[must_use]
+    pub fn is_presented(&self) -> bool {
+        self.page.presented.load(Ordering::Acquire)
+    }
+
+    /// Sends what a new document (first load, reload or crashed web process) does not know.
+    fn restore_state(&self) {
+        let result = (|| {
+            let props = self.user_properties.borrow();
+            if !props.is_empty() {
+                self.eval(&build_apply_user_properties_js(&props)?)?;
+            }
+            if let Some((fps, language)) = self.general_properties.borrow().as_ref() {
+                self.eval(&build_apply_general_properties_js(*fps, language)?)?;
+            }
+            self.eval(&format!(
+                "window.__frameBridge && window.__frameBridge.setMuted({});",
+                self.muted
+            ))?;
+            self.eval(PRESENTED_PROBE_JS)?;
+            if self.paused {
+                self.run_script(&pause_js(true))?;
+            }
+            Ok::<(), WebError>(())
+        })();
+        if let Err(err) = result {
+            tracing::warn!(error = %err, "could not restore the wallpaper state");
+        }
+    }
+
+    fn pick_random_file(&mut self, property_name: &str) -> Option<String> {
+        let dir = self.directory_bindings.get(property_name)?;
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .ok()?
+            .filter_map(|e| e.ok().map(|entry| entry.path()))
+            .filter(|p| p.is_file())
+            .collect();
+        files.sort();
+        if files.is_empty() {
+            return None;
+        }
+        let idx = self.random_counter % files.len();
+        self.random_counter = self.random_counter.wrapping_add(1);
+        Some(files[idx].to_string_lossy().into_owned())
+    }
+
+    /// Runs `js` if the page is still the wallpaper's own.
+    fn eval(&self, js: &str) -> Result<()> {
+        let origin = self._assets.origin();
+        self.run_script(&only_on_origin(origin.trim_end_matches('/'), js))
+    }
+
+    fn run_script(&self, js: &str) -> Result<()> {
+        self.webview
+            .evaluate_script(js)
+            .map_err(|e| WebError::WebView(e.to_string()))
+    }
+
+    /// Sends updated user properties to `applyUserProperties`.
+    pub fn apply_user_properties(&self, props: &BTreeMap<String, Value>) -> Result<()> {
+        self.user_properties
+            .borrow_mut()
+            .extend(props.iter().map(|(k, v)| (k.clone(), v.clone())));
+        self.eval(&build_apply_user_properties_js(props)?)
+    }
+
+    /// Sends general settings (`fps`, `language`) to `applyGeneralProperties`.
+    pub fn apply_general_properties(&self, fps: u32, language: &str) -> Result<()> {
+        *self.general_properties.borrow_mut() = Some((fps, language.to_string()));
+        self.eval(&build_apply_general_properties_js(fps, language)?)
+    }
+
+    /// Pushes a 128-element stereo audio spectrum to registered listeners.
+    pub fn push_audio_spectrum(&self, samples: &[f32; 128]) -> Result<()> {
+        self.eval(&build_audio_dispatch_js(samples))
+    }
+
+    /// Notifies `wallpaperRegisterMediaStatusListener`.
+    pub fn push_media_status(&self, enabled: bool) -> Result<()> {
+        self.eval(&format!(
+            "window.__frameBridge && window.__frameBridge.dispatchMediaStatus({enabled});"
+        ))
+    }
+
+    /// Notifies `wallpaperRegisterMediaPropertiesListener`.
+    pub fn push_media_properties(&self, ev: &MediaPropertiesEvent) -> Result<()> {
+        self.eval(&build_media_properties_js(ev)?)
+    }
+
+    /// Notifies `wallpaperRegisterMediaPlaybackListener`.
+    pub fn push_media_playback(&self, state: MediaPlaybackState) -> Result<()> {
+        self.eval(&format!(
+            "window.__frameBridge && window.__frameBridge.dispatchMediaPlayback({});",
+            state as u8
+        ))
+    }
+
+    /// Notifies `wallpaperRegisterMediaTimelineListener`.
+    pub fn push_media_timeline(&self, ev: MediaTimelineEvent) -> Result<()> {
+        let finite = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let (pos, dur) = (finite(ev.position), finite(ev.duration));
+        self.eval(&format!(
+            "window.__frameBridge && window.__frameBridge.dispatchMediaTimeline({pos:.3}, {dur:.3});"
+        ))
+    }
+
+    /// Notifies `wallpaperRegisterMediaThumbnailListener`.
+    pub fn push_media_thumbnail(&self, ev: &MediaThumbnailEvent) -> Result<()> {
+        self.eval(&build_media_thumbnail_js(ev)?)
+    }
+
+    /// Notifies `userDirectoryFilesAddedOrChanged` or `userDirectoryFilesRemoved`.
+    pub fn notify_directory_files(
+        &self,
+        property_name: &str,
+        files: &[String],
+        removed: bool,
+    ) -> Result<()> {
+        self.eval(&build_directory_files_js(property_name, files, removed)?)
+    }
+}
+
+impl Drop for WebWallpaperView {
+    /// Stops the page and destroys the window. The web process is shared with the folder's other
+    /// views and ends with the last of them.
+    fn drop(&mut self) {
+        let view = self.webview.webview();
+        view.stop_loading();
+        // SAFETY: `self.window` is owned by this view and never used after this point; the web
+        // view it contains is kept alive by `self.webview`'s own reference.
+        unsafe { self.window.destroy() };
+        pump_events_for(Duration::ZERO);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logical_extent_divides_by_the_scale() {
+        assert_eq!(logical_extent(1920, 1.0), 1920);
+        assert_eq!(logical_extent(2880, 1.5), 1920);
+        assert_eq!(logical_extent(0, 2.0), 1);
+    }
+
+    #[test]
+    fn layer_monitors_match_despite_rounding() {
+        let origins = [(0, 0), (1536, 0)];
+        assert_eq!(closest_origin((1535, 0), &origins), Some(1));
+        assert_eq!(closest_origin((0, 0), &origins), Some(0));
+        assert_eq!(closest_origin((4000, 0), &origins), None);
+    }
+
+    #[test]
+    fn page_reports_are_kept_out_of_the_shim_messages() {
+        let page = PageState::default();
+        assert!(page.record(r#"{"type":"frameHost","dpr":2}"#));
+        assert!(page.record(r#"{"type":"frameHost","presented":true}"#));
+        assert!(!page.record(r#"{"type":"domReady"}"#));
+        assert_eq!(page.dpr_milli.load(Ordering::Acquire), 2000);
+        assert!(page.presented.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn parses_shim_ipc_messages() {
+        let ready = parse_ipc_message(r#"{"type":"domReady","hasCrossOriginIframe":true}"#);
+        assert!(matches!(
+            ready[..],
+            [WebIpcMessage::CrossOriginIframe, WebIpcMessage::DomReady]
+        ));
+        let random =
+            parse_ipc_message(r#"{"type":"requestRandomFile","id":3,"propertyName":"dir"}"#);
+        assert!(matches!(
+            &random[..],
+            [WebIpcMessage::RequestRandomFile { id: 3, property_name }] if property_name == "dir"
+        ));
+        assert!(parse_ipc_message("not json").is_empty());
+        assert!(parse_ipc_message(r#"{"type":"other"}"#).is_empty());
+    }
+}

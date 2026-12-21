@@ -46,6 +46,9 @@ use crate::shim::{
     project_properties_to_js_map,
 };
 
+#[cfg(target_os = "linux")]
+pub use crate::linux::view::{LinuxMonitorTarget, WebWallpaperView};
+
 /// IPC message emitted by the Wallpaper Engine JS shim back to the Rust host.
 #[derive(Debug, Clone)]
 pub enum WebIpcMessage {

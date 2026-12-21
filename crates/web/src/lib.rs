@@ -13,10 +13,12 @@ pub mod protocol;
 pub mod shim;
 
 pub use error::{Result, WebError};
-#[cfg(windows)]
-pub use host::WebWallpaperView;
+#[cfg(target_os = "linux")]
+pub use host::LinuxMonitorTarget;
 #[cfg(any(windows, target_os = "linux"))]
-pub use host::{WebIpcMessage, WebWallpaperConfig, resolve_web_wallpaper_input};
+pub use host::{WebIpcMessage, WebWallpaperConfig, WebWallpaperView, resolve_web_wallpaper_input};
+#[cfg(target_os = "linux")]
+pub use linux::pump_events_for;
 #[cfg(windows)]
 pub use media_host::MEDIA_PROTOCOL_SCHEME;
 #[cfg(any(windows, target_os = "linux"))]
