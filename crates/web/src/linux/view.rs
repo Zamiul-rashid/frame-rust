@@ -833,3 +833,7 @@ mod tests {
         assert!(parse_ipc_message(r#"{"type":"other"}"#).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "live_tests.rs"]
+mod live;
