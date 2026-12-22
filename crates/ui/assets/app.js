@@ -529,6 +529,8 @@
 
   function normPath(p) {
     if (!p) return "";
+    // Linux paths are case-sensitive and may contain a backslash: match `normalize_wallpaper_key`.
+    if (document.documentElement.dataset.platform === "linux") return p.replace(/\/+$/, "") || "/";
     return p.trim().replace(/[\\/]+$/, "").replace(/\\/g, "/").toLowerCase();
   }
 
