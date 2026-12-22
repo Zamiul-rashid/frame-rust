@@ -760,6 +760,11 @@
   };
 
   window.__frameReceiveWorkshop = function (res) {
+    rememberPage(state.workshop, res);
+    showWorkshopPage(res);
+  };
+
+  function showWorkshopPage(res) {
     state.workshop.loading = false;
     state.workshop.loaded = true;
     state.workshop.page = res.page || 1;
@@ -773,9 +778,16 @@
     if (state.discoverSource === "workshop") {
       renderWorkshop();
     }
-  };
+  }
 
   window.__frameReceiveExternal = function (res) {
+    const list = res && state.external[res.source];
+    if (!list) return;
+    rememberPage(list, res);
+    showExternalPage(res);
+  };
+
+  function showExternalPage(res) {
     const src = res && res.source;
     const ext = src && state.external[src];
     if (!ext) return;
@@ -792,7 +804,7 @@
     if (state.discoverSource === src) {
       renderExternalSource(src);
     }
-  };
+  }
 
   window.__frameExternalDownloadProgress = function (prog) {
     if (!prog || !prog.id) return;
@@ -981,7 +993,43 @@
       : t("filter.results", "Filter Results");
   }
 
-  function fetchWorkshop(pageNum) {
+  /** Result pages already seen, so that paging back asks the site nothing. */
+  const PAGE_CACHE_MS = 10 * 60 * 1000;
+  const PAGE_CACHE_MAX = 20;
+  const pageCache = new Map();
+
+  /**
+   * Sends `payload`, unless its answer is cached: then `receive` gets that at once. `list` is the
+   * source's state; `fresh` (Search, Retry) asks the site again.
+   */
+  function requestPage(list, payload, receive, fresh) {
+    const key = JSON.stringify(payload);
+    const hit = pageCache.get(key);
+    // Not while an answer is outstanding: it would arrive later and replace the cached page.
+    if (!fresh && !list.pending && hit && Date.now() - hit.at < PAGE_CACHE_MS) {
+      const ids = new Set(state.library.map((w) => w.id));
+      hit.res.items.forEach((item) => { item.installed = ids.has(item.id); });
+      receive(hit.res);
+      return;
+    }
+    list.pending = (list.pending || 0) + 1;
+    // Answers do not say what they answer, so only a lone request is remembered.
+    list.requestKey = list.pending === 1 ? key : null;
+    post(payload);
+  }
+
+  function rememberPage(list, res) {
+    list.pending = Math.max(0, (list.pending || 0) - 1);
+    const key = list.requestKey;
+    if (list.pending > 0 || !key) return;
+    list.requestKey = null;
+    if (res.error || !(res.items || []).length) return;
+    pageCache.delete(key);
+    pageCache.set(key, { at: Date.now(), res });
+    if (pageCache.size > PAGE_CACHE_MAX) pageCache.delete(pageCache.keys().next().value);
+  }
+
+  function fetchWorkshop(pageNum, fresh) {
     state.workshop.loading = true;
     state.workshop.error = null;
     renderWorkshop();
@@ -1002,7 +1050,7 @@
       for (const type of typeArr) extraTags.push(type);
     }
 
-    post({
+    requestPage(state.workshop, {
       cmd: "fetchWorkshop",
       query: {
         sort: document.getElementById("ws-sort").value || "trend",
@@ -1013,7 +1061,7 @@
         hideAnime: Boolean(f.hideAnime),
         page: Math.max(1, pageNum || 1),
       },
-    });
+    }, showWorkshopPage, fresh);
   }
 
   function selectedWallpaper() {
@@ -1186,7 +1234,7 @@
     }
   }
 
-  function fetchExternalSource(src, pageNum) {
+  function fetchExternalSource(src, pageNum, fresh) {
     const ext = state.external[src];
     if (!ext) return;
     ext.loading = true;
@@ -1195,7 +1243,7 @@
     if (state.discoverSource === src) {
       renderExternalSource(src);
     }
-    post({
+    requestPage(ext, {
       cmd: "fetchExternalSource",
       query: {
         source: src,
@@ -1205,7 +1253,7 @@
         hideAnime: src === "wallhaven" ? Boolean(document.getElementById("ext-hide-anime").checked) : false,
         page: Math.max(1, pageNum || 1),
       },
-    });
+    }, showExternalPage, fresh);
   }
 
   function renderWorkshopGuideBanner() {
@@ -3632,10 +3680,11 @@
     const wsSearchInp = document.getElementById("ws-search-input");
     const wsSearchClear = document.getElementById("ws-search-clear");
     function runDiscoverSearch(pageNum) {
+      // Search and Retry mean "ask the site again".
       if (isExternalDiscoverSource(state.discoverSource)) {
-        fetchExternalSource(state.discoverSource, pageNum || 1);
+        fetchExternalSource(state.discoverSource, pageNum || 1, true);
       } else if (state.discoverSource === "workshop") {
-        fetchWorkshop(pageNum || 1);
+        fetchWorkshop(pageNum || 1, true);
       }
     }
 
