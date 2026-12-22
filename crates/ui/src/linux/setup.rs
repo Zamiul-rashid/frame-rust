@@ -70,6 +70,43 @@ struct Probe {
     installed: bool,
 }
 
+/// Catalog key and English text saying why a wallpaper could not be shown in `state`, and what
+/// to do next; `None` when the extension is ready and so is not the reason.
+#[must_use]
+pub(crate) const fn failure_text(state: SetupState) -> Option<(&'static str, &'static str)> {
+    Some(match state {
+        SetupState::Ready => return None,
+        SetupState::Starting => (
+            "setup.failStarting",
+            "The frame-rust GNOME extension is still starting. The wallpaper will show when it is ready.",
+        ),
+        SetupState::NotInstalled => (
+            "setup.notInstalled",
+            "Wallpapers need the frame-rust GNOME extension. Install the frame-rust package (or the extension files), then log out and back in.",
+        ),
+        SetupState::NeedsRelogin => (
+            "setup.failNeedsRelogin",
+            "GNOME has not loaded the frame-rust extension yet. Log out and back in.",
+        ),
+        SetupState::Disabled => (
+            "setup.failDisabled",
+            "The frame-rust GNOME extension is turned off. Press Enable in the notice.",
+        ),
+        SetupState::AllDisabled => (
+            "setup.allDisabled",
+            "All GNOME extensions are switched off. Turn them on in the Extensions app to show wallpapers.",
+        ),
+        SetupState::Unsupported => (
+            "setup.failUnsupported",
+            "The frame-rust GNOME extension does not support this GNOME version. Look for a newer frame-rust release.",
+        ),
+        SetupState::Error => (
+            "setup.error",
+            "GNOME could not load the frame-rust extension. Check the Extensions app for details.",
+        ),
+    })
+}
+
 fn classify(probe: &Probe) -> SetupState {
     match probe.service_version {
         Some(PROTOCOL_VERSION) => return SetupState::Ready,
@@ -363,6 +400,27 @@ mod tests {
         };
         assert_eq!(running(1), SetupState::Ready);
         assert_eq!(running(0), SetupState::NeedsRelogin);
+    }
+
+    #[test]
+    fn every_state_but_ready_explains_a_failed_wallpaper() {
+        use SetupState::*;
+        assert_eq!(failure_text(Ready), None);
+        for state in [
+            Starting,
+            NotInstalled,
+            NeedsRelogin,
+            Disabled,
+            AllDisabled,
+            Unsupported,
+            Error,
+        ] {
+            let (key, english) = failure_text(state).unwrap();
+            for language in ["tr", "zh-CN"] {
+                let text = crate::i18n::tr(language, key);
+                assert!(text.is_some_and(|t| t != english), "{language} {key}");
+            }
+        }
     }
 
     #[test]

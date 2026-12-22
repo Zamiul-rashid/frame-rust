@@ -169,7 +169,7 @@ Log out and in to unload it from a running session.
 
 | Symptom | Cause and fix |
 |---|---|
-| `frame-rust GNOME Shell extension is not installed or not enabled: see docs/linux/GNOME.md` (`GnomeExtensionMissing`) | The extension is not installed, not enabled, was installed after the session started (log out and in), runs a different protocol version, or the worker could not call `Register()`. Check `gnome-extensions info frame-rust@zamiul-rashid.github.io` and `journalctl --user -b /usr/bin/gnome-shell`. |
+| `frame-rust GNOME Shell extension is not ready: missing, switched off, waiting for a new login, or not made for this GNOME version` (`GnomeExtensionMissing`) | The extension is not installed, not enabled, does not support this GNOME version (46 to 51 are supported), was installed after the session started (log out and in), runs a different protocol version, or the worker could not call `Register()`. Check `gnome-extensions info frame-rust@zamiul-rashid.github.io` and `journalctl --user -b /usr/bin/gnome-shell`. |
 | A normal window titled `frame-rust-wallpaper@<monitor>` is visible, in Alt-Tab or on the dash | The extension is off, was restarted and the worker has not re-registered yet, or it did not adopt the window (for example, it is not registered). Check `gnome-extensions info`, stop the worker, enable the extension, and run it again. |
 | `Wayland error: ...` on start | No reachable Wayland display. frame-rust needs `WAYLAND_DISPLAY` from a GNOME Wayland session; X11 sessions are not supported. |
 | `this Wayland compositor is not supported on Linux yet` | The compositor has no `wlr-layer-shell` and `XDG_CURRENT_DESKTOP` does not contain `GNOME`. |

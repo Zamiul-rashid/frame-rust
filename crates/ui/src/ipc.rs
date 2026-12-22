@@ -431,7 +431,7 @@ pub struct UiStateSnapshot {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiToast {
-    /// `"ok"`, `"info"`, or `"error"`.
+    /// `"ok"`, `"info"`, or `"error"`; on Linux also `"setup"`, an error about the GNOME extension.
     pub kind: String,
     /// Concise message text.
     pub message: String,

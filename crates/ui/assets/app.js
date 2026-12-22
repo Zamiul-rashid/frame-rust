@@ -611,6 +611,9 @@
     const el = document.getElementById("toast");
     if (!el) return;
     el.hidden = false;
+    // "setup": an error about the GNOME extension, removed when its state changes.
+    el.dataset.setup = kind === "setup" ? "1" : "";
+    if (kind === "setup") kind = "error";
     el.className = `toast is-${kind || "info"}`;
     el.textContent = message;
     if (state.toastTimer) clearTimeout(state.toastTimer);
@@ -645,6 +648,10 @@
   }
 
   window.__frameReceiveSetup = function (notice) {
+    const toast = document.getElementById("toast");
+    if (toast && toast.dataset.setup && setupNotice && setupNotice.state !== notice.state) {
+      toast.hidden = true;
+    }
     setupNotice = notice;
     renderSetupNotice();
   };

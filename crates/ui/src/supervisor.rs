@@ -588,6 +588,19 @@ impl WallpaperSupervisor {
         self.paused
     }
 
+    /// The failure the status currently reports.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub(crate) fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Rewords or clears the reported failure.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_last_error(&mut self, message: Option<String>) {
+        self.last_error = message;
+    }
+
     /// Returns `true` while an active worker has reported live streaming telemetry.
     #[must_use]
     pub fn has_stream_telemetry(&self) -> bool {

@@ -25,7 +25,8 @@ pub enum DesktopHostError {
     AppEmbed(String),
     /// The named feature has no implementation on this operating system yet.
     Unsupported(&'static str),
-    /// The GNOME Shell extension that places wallpaper windows is not installed or not enabled.
+    /// The GNOME Shell extension that places wallpaper windows is not serving: it is missing,
+    /// switched off, not loaded until the next login, or does not support this GNOME version.
     GnomeExtensionMissing,
     /// A Wayland connection, protocol or dispatch step failed.
     Wayland(String),
@@ -49,9 +50,11 @@ impl fmt::Display for DesktopHostError {
             Self::InvalidWindowHandle(ctx) => write!(f, "Invalid window handle: {ctx}"),
             Self::AppEmbed(msg) => write!(f, "Application wallpaper error: {msg}"),
             Self::Unsupported(feature) => write!(f, "{feature} is not supported on Linux yet"),
+            // At most 160 bytes: the manager shortens longer worker errors.
             Self::GnomeExtensionMissing => write!(
                 f,
-                "frame-rust GNOME Shell extension is not installed or not enabled"
+                "frame-rust GNOME Shell extension is not ready: missing, switched off, waiting for \
+                 a new login, or not made for this GNOME version"
             ),
             Self::Wayland(reason) => write!(f, "Wayland error: {reason}"),
         }
@@ -98,10 +101,13 @@ mod tests {
 
     #[test]
     fn gnome_extension_missing_points_to_the_install_guide() {
+        let text = DesktopHostError::GnomeExtensionMissing.to_string();
         assert_eq!(
-            DesktopHostError::GnomeExtensionMissing.to_string(),
-            "frame-rust GNOME Shell extension is not installed or not enabled"
+            text,
+            "frame-rust GNOME Shell extension is not ready: missing, switched off, waiting for a \
+             new login, or not made for this GNOME version"
         );
+        assert!(text.len() <= 160, "{} bytes", text.len());
     }
 
     #[test]

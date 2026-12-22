@@ -22,7 +22,8 @@ all of it.
 | **Wallpapers need the frame-rust GNOME extension...** | The extension files are missing. | Install the `.deb` again, then log out and back in. |
 | **...does not support this GNOME version.** | Your GNOME is older than 46 or newer than 51. | Look for a newer frame-rust release. |
 | **GNOME could not load the frame-rust extension...** | The extension failed. | Open the **Extensions** app for details, then log out and back in. |
-| Worker error that mentions `GNOME Shell extension is not installed or not enabled` | As above. | Turn the extension on; see [GNOME.md](GNOME.md#troubleshooting). |
+| **Wallpaper failed:** followed by a line about the GNOME extension | As above. The message says which case it is. | Do what the message says, for example press **Enable** in the notice. |
+| Terminal error that mentions `GNOME Shell extension is not ready` | As above, including a GNOME version the extension does not support. | See [GNOME.md](GNOME.md#troubleshooting). |
 | Worker error that starts `Wayland error` | No Wayland session. X11 is not supported. | Log in to a Wayland session. |
 | Worker error about `libmpv` | The video library is missing. | `sudo apt install libmpv2` |
 | Worker error `web wallpapers need the WebKit sandbox...` | The sandbox for web wallpapers cannot start. | `sudo apt install bubblewrap xdg-dbus-proxy`. Your system must also allow unprivileged user namespaces. |
