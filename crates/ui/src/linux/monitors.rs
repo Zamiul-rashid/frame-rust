@@ -10,13 +10,6 @@ use zbus::blocking::{Connection, MessageIterator};
 const DISPLAY_CONFIG: &str = "org.gnome.Mutter.DisplayConfig";
 static CHANGED: AtomicBool = AtomicBool::new(false);
 
-/// Connector names of the attached monitors; empty when they cannot be listed.
-pub(crate) fn connected() -> BTreeSet<String> {
-    frame_desktop_host::enumerate_monitors()
-        .map(|ms| ms.into_iter().map(|m| m.device_name).collect())
-        .unwrap_or_default()
-}
-
 /// The worker key to start for `key`, or `None` to skip it. An absent saved default monitor
 /// becomes `"default"` (all monitors) unless a connected monitor has its own wallpaper, which
 /// that would replace. The saved settings are not touched.
@@ -42,10 +35,7 @@ pub(crate) fn desired_workers(
 ) -> BTreeMap<String, PathBuf> {
     let plan = |key: &str| plan_target(key, default_monitor, assignments.keys(), connected);
     if let Some(path) = assignments.get("default") {
-        return plan(default_monitor)
-            .map(|key| (key, path.clone()))
-            .into_iter()
-            .collect();
+        return BTreeMap::from([("default".to_string(), path.clone())]);
     }
     assignments
         .iter()
@@ -109,9 +99,10 @@ mod tests {
         let undocked = desired_workers(&saved, "DP-2", &set(&["eDP-1"]));
         assert_eq!(undocked, map(&[("default", "a")]));
         assert_eq!(desired_workers(&saved, "DP-2", &set(&[])), saved);
+        // An all-displays wallpaper stays on all displays whatever the default monitor is.
         let all = map(&[("default", "a")]);
         assert_eq!(desired_workers(&all, "DP-2", &set(&["eDP-1"])), all);
-        assert_eq!(desired_workers(&all, "DP-2", &set(&["DP-2"])), saved);
+        assert_eq!(desired_workers(&all, "DP-2", &set(&["eDP-1", "DP-2"])), all);
     }
 
     #[test]

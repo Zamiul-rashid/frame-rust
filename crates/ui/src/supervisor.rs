@@ -83,6 +83,8 @@ struct WorkerSlot {
     title: String,
     child: Option<Child>,
     telemetry: SharedTelemetry,
+    /// Muted because another worker already plays this wallpaper's sound.
+    quiet: bool,
 }
 
 /// RAII Win32 manual-reset named event used to detect when a newly spawned wallpaper worker
@@ -125,12 +127,16 @@ struct Displaced {
     wallpaper_path: PathBuf,
     title: String,
     telemetry: SharedTelemetry,
+    quiet: bool,
 }
 
 struct RetiringWorker {
     child: Child,
     monitor_key: String,
     ready_event: Option<OwnedNamedEvent>,
+    /// For an all-displays worker split into per-monitor ones: the slots that take over its
+    /// monitors, each with its own ready event. All of them have to paint before it stops.
+    heirs: Vec<(String, Option<OwnedNamedEvent>)>,
     started_at: Instant,
 }
 
@@ -233,13 +239,26 @@ impl WallpaperSupervisor {
     }
 
     /// Launches (or replaces) the wallpaper on `monitor_key` (`"default"` for all monitors, or a
-    /// specific Windows display device name like `\\.\DISPLAY1`).
+    /// specific Windows display device name like `\\.\DISPLAY1`). The other monitors keep
+    /// showing what they showed.
     pub fn apply_on_monitor(
         &mut self,
         monitor_key: &str,
         wallpaper_path: PathBuf,
         title: Option<String>,
         settings: &AppSettings,
+    ) -> Result<(), String> {
+        let connected = connected_monitors();
+        self.apply_with_monitors(monitor_key, wallpaper_path, title, settings, &connected)
+    }
+
+    fn apply_with_monitors(
+        &mut self,
+        monitor_key: &str,
+        wallpaper_path: PathBuf,
+        title: Option<String>,
+        settings: &AppSettings,
+        connected: &BTreeSet<String>,
     ) -> Result<(), String> {
         let key = if monitor_key.trim().is_empty() {
             "default".to_string()
@@ -255,13 +274,19 @@ impl WallpaperSupervisor {
                 &key,
                 settings.resolved_default_monitor(),
                 settings.monitors.keys(),
-                &crate::linux::monitors::connected(),
+                connected,
             ) {
                 target
             } else {
                 tracing::info!(monitor = %key, "monitor not connected; its wallpaper stays saved");
                 return Ok(());
             }
+        };
+
+        // One display given what all displays already show needs no worker of its own.
+        let key = match self.workers.get("default") {
+            Some(all) if all.wallpaper_path == wallpaper_path => "default".to_string(),
+            _ => key,
         };
 
         let resolved_title = title.unwrap_or_else(|| {
@@ -281,6 +306,7 @@ impl WallpaperSupervisor {
         // Collect previously active children so they stay visible on the desktop while the
         // new worker initializes, then retire cleanly the instant frame 1 signals readiness.
         let mut old_children: Vec<Child> = Vec::new();
+        let mut split: Option<WorkerSlot> = None;
         let mut flushed_bytes: u64 = 0;
         if key == "default" {
             for (_, mut slot) in std::mem::take(&mut self.workers) {
@@ -290,12 +316,10 @@ impl WallpaperSupervisor {
                 }
             }
         } else {
-            if let Some(mut old_default) = self.workers.remove("default") {
+            split = self.workers.remove("default");
+            if let Some(old_default) = &split {
                 flushed_bytes =
                     flushed_bytes.saturating_add(take_slot_bytes(&old_default.telemetry));
-                if let Some(c) = old_default.child.take() {
-                    old_children.push(c);
-                }
             }
             if let Some(mut old_slot) = self.workers.remove(&key) {
                 flushed_bytes = flushed_bytes.saturating_add(take_slot_bytes(&old_slot.telemetry));
@@ -307,56 +331,151 @@ impl WallpaperSupervisor {
         self.completed_network_bytes = self.completed_network_bytes.saturating_add(flushed_bytes);
 
         // Only attach an overlap ready-event when there is at least one previous worker to retire.
-        let (event_name, ready_event) = if old_children.is_empty() {
+        let (event_name, mut ready_event) = if old_children.is_empty() && split.is_none() {
             (None, None)
         } else {
-            let seq = self.next_event_seq;
-            self.next_event_seq = self.next_event_seq.wrapping_add(1);
-            let name = format!("Local\\frame-rust-ready-{}-{seq}", std::process::id());
-            let ev = OwnedNamedEvent::create(&name);
-            (ev.as_ref().map(|_| name), ev)
+            self.new_ready_event()
         };
 
-        let (child, telemetry) =
-            match self.spawn_worker_process(&key, &wallpaper_path, settings, event_name.as_deref())
-            {
-                Ok(pair) => pair,
-                Err(err) => {
-                    // New spawn failed immediately: tear down displaced workers cleanly.
-                    for c in old_children {
-                        terminate_child(c);
-                    }
-                    return Err(err);
+        let slot = match self.start_slot(
+            &key,
+            wallpaper_path,
+            resolved_title,
+            settings,
+            event_name.as_deref(),
+        ) {
+            Ok(slot) => slot,
+            Err(err) => {
+                // New spawn failed immediately: tear down displaced workers cleanly, but leave
+                // an all-displays worker covering the other monitors.
+                for c in old_children {
+                    terminate_child(c);
                 }
-            };
+                if let Some(all) = split {
+                    self.workers.insert("default".to_string(), all);
+                }
+                return Err(err);
+            }
+        };
 
         // Keep at most the latest displaced worker(s) overlapping on this display; kill any older
         // stale retiring ones, but leave other displays' hand-offs running.
         self.terminate_retiring_children(&key);
         if !old_children.is_empty() {
-            let mut ready_opt = ready_event;
             let now = Instant::now();
             for c in old_children {
                 self.retiring.push(RetiringWorker {
                     child: c,
                     monitor_key: key.clone(),
-                    ready_event: ready_opt.take(),
+                    ready_event: if split.is_none() {
+                        ready_event.take()
+                    } else {
+                        None
+                    },
+                    heirs: Vec::new(),
                     started_at: now,
                 });
             }
         }
 
-        self.workers.insert(
-            key.clone(),
-            WorkerSlot {
-                monitor_key: key,
-                wallpaper_path,
-                title: resolved_title,
-                child: Some(child),
-                telemetry,
-            },
-        );
+        self.workers.insert(key.clone(), slot);
+        if let Some(mut all) = split {
+            let mut heirs = vec![(key.clone(), ready_event)];
+            for monitor in connected {
+                if self.workers.contains_key(monitor) {
+                    continue;
+                }
+                let (event_name, ready_event) = self.new_ready_event();
+                let path = all.wallpaper_path.clone();
+                match self.start_slot(
+                    monitor,
+                    path,
+                    all.title.clone(),
+                    settings,
+                    event_name.as_deref(),
+                ) {
+                    Ok(slot) => {
+                        self.workers.insert(monitor.clone(), slot);
+                        heirs.push((monitor.clone(), ready_event));
+                    }
+                    Err(err) => tracing::warn!("could not keep the wallpaper on {monitor}: {err}"),
+                }
+            }
+            if let Some(child) = all.child.take() {
+                self.retiring.push(RetiringWorker {
+                    child,
+                    monitor_key: "default".to_string(),
+                    ready_event: None,
+                    heirs,
+                    started_at: Instant::now(),
+                });
+            }
+        }
+        self.restore_audio(settings);
         Ok(())
+    }
+
+    /// Restarts one muted duplicate with sound if the worker that played its wallpaper is gone.
+    pub fn restore_audio(&mut self, settings: &AppSettings) {
+        if self.paused {
+            return;
+        }
+        let orphan = self.workers.iter().find(|(_, slot)| {
+            slot.quiet && slot.child.is_some() && !self.has_sound(&slot.wallpaper_path, "")
+        });
+        let Some((key, slot)) = orphan else {
+            return;
+        };
+        let (key, path, title) = (key.clone(), slot.wallpaper_path.clone(), slot.title.clone());
+        let connected = connected_monitors();
+        let connected = if connected.is_empty() {
+            self.workers.keys().cloned().collect()
+        } else {
+            connected
+        };
+        if let Err(err) = self.apply_with_monitors(&key, path, Some(title), settings, &connected) {
+            tracing::warn!("could not restore the sound on {key}: {err}");
+        }
+    }
+
+    /// `true` if a worker other than `except` plays the sound of `wallpaper_path`.
+    fn has_sound(&self, wallpaper_path: &Path, except: &str) -> bool {
+        self.workers.iter().any(|(key, slot)| {
+            key != except
+                && !slot.quiet
+                && slot.child.is_some()
+                && slot.wallpaper_path == wallpaper_path
+        })
+    }
+
+    fn new_ready_event(&mut self) -> (Option<String>, Option<OwnedNamedEvent>) {
+        let seq = self.next_event_seq;
+        self.next_event_seq = self.next_event_seq.wrapping_add(1);
+        let name = format!("Local\\frame-rust-ready-{}-{seq}", std::process::id());
+        let ev = OwnedNamedEvent::create(&name);
+        (ev.as_ref().map(|_| name), ev)
+    }
+
+    /// Spawns the worker of one slot, muted if its wallpaper is already heard elsewhere.
+    fn start_slot(
+        &mut self,
+        key: &str,
+        wallpaper_path: PathBuf,
+        title: String,
+        settings: &AppSettings,
+        ready_event_name: Option<&str>,
+    ) -> Result<WorkerSlot, String> {
+        let quiet = self.has_sound(&wallpaper_path, key);
+        let (child, telemetry) =
+            self.spawn_worker_process(key, &wallpaper_path, settings, ready_event_name, quiet)?;
+        Ok(WorkerSlot {
+            monitor_key: key.to_string(),
+            wallpaper_path,
+            title,
+            child: Some(child),
+            telemetry,
+            quiet,
+        })
     }
 
     /// Launches a wallpaper across all displays (`"default"`).
@@ -402,10 +521,13 @@ impl WallpaperSupervisor {
             let keys: Vec<String> = self.workers.keys().cloned().collect();
             for key in keys {
                 let path = self.workers[&key].wallpaper_path.clone();
-                let (child, telemetry) = self.spawn_worker_process(&key, &path, settings, None)?;
+                let quiet = self.has_sound(&path, &key);
+                let (child, telemetry) =
+                    self.spawn_worker_process(&key, &path, settings, None, quiet)?;
                 if let Some(slot) = self.workers.get_mut(&key) {
                     slot.child = Some(child);
                     slot.telemetry = telemetry;
+                    slot.quiet = quiet;
                 }
             }
             Ok(())
@@ -538,10 +660,49 @@ impl WallpaperSupervisor {
                         wallpaper_path: slot.wallpaper_path.clone(),
                         title: slot.title.clone(),
                         telemetry: Arc::clone(&slot.telemetry),
+                        quiet: slot.quiet,
                     },
                 );
             }
         }
+    }
+
+    /// Puts a split all-displays worker back when one of its replacements exited before
+    /// signalling ready.
+    #[cfg(target_os = "linux")]
+    fn restore_split(&mut self) {
+        let failed = self.retiring.iter().position(|r| {
+            r.heirs.iter().any(|(key, event)| {
+                event.as_ref().is_some_and(|e| !e.is_signaled())
+                    && self.workers.get(key).is_some_and(|s| s.child.is_none())
+            })
+        });
+        let Some(mut old) = failed.map(|i| self.retiring.remove(i)) else {
+            return;
+        };
+        if !matches!(old.child.try_wait(), Ok(None)) {
+            return;
+        }
+        let Some(d) = self.displaced.remove(&old.child.id()) else {
+            terminate_child(old.child);
+            return;
+        };
+        for (key, _) in &old.heirs {
+            if let Some(mut slot) = self.workers.remove(key) {
+                terminate_slot(&mut slot);
+            }
+        }
+        self.workers.insert(
+            d.slot_key.clone(),
+            WorkerSlot {
+                monitor_key: d.slot_key,
+                wallpaper_path: d.wallpaper_path,
+                title: d.title,
+                child: Some(old.child),
+                telemetry: d.telemetry,
+                quiet: d.quiet,
+            },
+        );
     }
 
     /// Keeps the previous wallpaper when its replacement exited before signalling ready.
@@ -552,6 +713,7 @@ impl WallpaperSupervisor {
         if self.last_error.is_none() {
             return;
         }
+        self.restore_split();
         let failed: Vec<String> = self
             .retiring
             .iter()
@@ -581,6 +743,7 @@ impl WallpaperSupervisor {
                             title: d.title,
                             child: Some(r.child),
                             telemetry: d.telemetry,
+                            quiet: d.quiet,
                         },
                     );
                 } else {
@@ -614,14 +777,17 @@ impl WallpaperSupervisor {
         let mut idx = 0;
         while idx < self.retiring.len() {
             let r = &mut self.retiring[idx];
-            let replacement_gone = self
-                .workers
-                .get(&r.monitor_key)
-                .is_none_or(|s| s.child.is_none());
+            let gone = |key: &str| self.workers.get(key).is_none_or(|s| s.child.is_none());
+            let replacement_gone = r.heirs.is_empty() && gone(&r.monitor_key);
+            // Every heir has to be done: painted, or no longer running.
+            let heirs_ready = !r.heirs.is_empty()
+                && r.heirs.iter().all(|(key, event)| {
+                    gone(key) || event.as_ref().is_some_and(OwnedNamedEvent::is_signaled)
+                });
             let timed_out = r.started_at.elapsed() >= RETIRING_WORKER_MAX_WAIT;
             let already_exited = matches!(r.child.try_wait(), Ok(Some(_)) | Err(_));
             let ready = ready_keys.contains(&r.monitor_key);
-            if already_exited || ready || replacement_gone || timed_out {
+            if already_exited || ready || heirs_ready || replacement_gone || timed_out {
                 let retired = self.retiring.swap_remove(idx);
                 if !already_exited {
                     terminate_child(retired.child);
@@ -754,6 +920,7 @@ impl WallpaperSupervisor {
         wallpaper_path: &Path,
         settings: &AppSettings,
         ready_event_name: Option<&str>,
+        quiet: bool,
     ) -> Result<(Child, SharedTelemetry), String> {
         if !self.worker_exe.is_file() {
             let msg = format!(
@@ -784,7 +951,7 @@ impl WallpaperSupervisor {
         if let Some(ev_name) = ready_event_name {
             cmd.arg("--ready-event").arg(ev_name);
         }
-        if effective_muted {
+        if effective_muted || quiet {
             cmd.arg("--mute");
         } else {
             cmd.arg("--unmute");
@@ -844,9 +1011,12 @@ impl WallpaperSupervisor {
     }
 
     /// Kills retiring workers that overlap `monitor_key` (`"default"` overlaps every display).
+    /// A split all-displays worker stays for its other monitors.
     fn terminate_retiring_children(&mut self, monitor_key: &str) {
         for r in self.retiring.extract_if(.., |r| {
-            monitor_key == "default" || r.monitor_key == "default" || r.monitor_key == monitor_key
+            monitor_key == "default"
+                || (r.heirs.is_empty()
+                    && (r.monitor_key == "default" || r.monitor_key == monitor_key))
         }) {
             terminate_child(r.child);
         }
@@ -861,6 +1031,14 @@ impl WallpaperSupervisor {
         }
         self.completed_network_bytes = self.completed_network_bytes.saturating_add(flushed);
     }
+}
+
+/// Connector names (Linux) or device names (Windows) of the attached monitors; empty when they
+/// cannot be listed.
+pub(crate) fn connected_monitors() -> BTreeSet<String> {
+    frame_desktop_host::enumerate_monitors()
+        .map(|ms| ms.into_iter().map(|m| m.device_name).collect())
+        .unwrap_or_default()
 }
 
 fn take_slot_bytes(telemetry: &SharedTelemetry) -> u64 {
@@ -1038,6 +1216,7 @@ mod tests {
                     title: String::new(),
                     child: Some(idle_child()),
                     telemetry: Arc::new(Mutex::new(None)),
+                    quiet: false,
                 },
             );
             let name = format!(
@@ -1049,6 +1228,7 @@ mod tests {
                 child: idle_child(),
                 monitor_key: key.to_string(),
                 ready_event: OwnedNamedEvent::create(&name),
+                heirs: Vec::new(),
                 started_at: Instant::now(),
             });
         }
@@ -1087,6 +1267,7 @@ mod tests {
                 wallpaper_path: PathBuf::from("/old"),
                 title: "old".into(),
                 telemetry: Arc::default(),
+                quiet: false,
             },
         );
         sup.workers.get_mut("D1").expect("slot").child =
@@ -1122,6 +1303,131 @@ mod tests {
         sup.terminate_retiring_children("D2");
         assert_eq!(retiring_keys(&sup), ["D1"]);
         sup.terminate_retiring_children("default");
+        assert!(sup.retiring.is_empty());
+    }
+
+    /// Supervisor showing `/a` on all displays, whose workers are `true` processes.
+    #[cfg(target_os = "linux")]
+    fn supervisor_on_all_displays() -> (WallpaperSupervisor, AppSettings) {
+        let mut sup = WallpaperSupervisor::new();
+        sup.worker_exe = PathBuf::from("/usr/bin/true");
+        let settings = AppSettings::default();
+        sup.apply_with_monitors("default", "/a".into(), None, &settings, &three())
+            .expect("apply all");
+        (sup, settings)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn three() -> BTreeSet<String> {
+        ["D1", "D2", "D3"].map(String::from).into()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn shown(sup: &WallpaperSupervisor) -> Vec<(&str, &str)> {
+        sup.workers
+            .iter()
+            .map(|(k, s)| (k.as_str(), s.wallpaper_path.to_str().expect("utf8")))
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn audible(sup: &WallpaperSupervisor, path: &str) -> usize {
+        sup.workers
+            .values()
+            .filter(|s| !s.quiet && s.wallpaper_path == Path::new(path))
+            .count()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn assigning_one_display_keeps_the_others_showing_what_they_had() {
+        let (mut sup, settings) = supervisor_on_all_displays();
+        // `true` has exited by now; the worker being replaced has to stay alive.
+        sup.workers.get_mut("default").expect("slot").child = Some(idle_child());
+        let old = sup.workers["default"].child.as_ref().map(Child::id);
+        sup.apply_with_monitors("D2", "/b".into(), None, &settings, &three())
+            .expect("apply one");
+        assert_eq!(shown(&sup), [("D1", "/a"), ("D2", "/b"), ("D3", "/a")]);
+        assert_eq!(audible(&sup, "/a"), 1);
+        // The all-displays worker stays until every replacement is ready.
+        sup.poll_retiring();
+        assert_eq!(retiring_keys(&sup), ["default"]);
+        assert_eq!(Some(sup.retiring[0].child.id()), old);
+        let waited: Vec<&str> = sup.retiring[0]
+            .heirs
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .collect();
+        assert_eq!(waited, ["D2", "D1", "D3"]);
+        for (i, (_, event)) in sup.retiring[0].heirs.iter_mut().enumerate() {
+            let name = format!("Local\\frame-rust-test-heir-{}-{i}", std::process::id());
+            *event = OwnedNamedEvent::create(&name);
+        }
+        for i in 0..3 {
+            assert_eq!(retiring_keys(&sup), ["default"]);
+            frame_desktop_host::signal_named_event(&format!(
+                "Local\\frame-rust-test-heir-{}-{i}",
+                std::process::id()
+            ));
+            sup.poll_retiring();
+        }
+        assert!(sup.retiring.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn applying_again_during_a_split_keeps_the_all_displays_worker() {
+        let (mut sup, settings) = supervisor_on_all_displays();
+        sup.apply_with_monitors("D2", "/b".into(), None, &settings, &three())
+            .expect("apply D2");
+        sup.apply_with_monitors("D3", "/c".into(), None, &settings, &three())
+            .expect("apply D3");
+        assert!(retiring_keys(&sup).contains(&"default"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_display_given_the_same_wallpaper_adds_no_workers() {
+        let (mut sup, settings) = supervisor_on_all_displays();
+        sup.apply_with_monitors("D2", "/a".into(), None, &settings, &three())
+            .expect("apply one");
+        assert_eq!(shown(&sup), [("default", "/a")]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wallpaper_on_three_displays_has_sound_once_even_after_that_one_changes() {
+        let (mut sup, settings) = supervisor_on_all_displays();
+        sup.apply_with_monitors("D2", "/b".into(), None, &settings, &three())
+            .expect("apply D2");
+        sup.apply_with_monitors("D1", "/c".into(), None, &settings, &three())
+            .expect("apply D1");
+        assert_eq!(shown(&sup), [("D1", "/c"), ("D2", "/b"), ("D3", "/a")]);
+        assert_eq!(audible(&sup, "/a"), 1);
+        assert_eq!(audible(&sup, "/b"), 1);
+        sup.apply_with_monitors("default", "/a".into(), None, &settings, &three())
+            .expect("apply all");
+        assert_eq!(audible(&sup, "/a"), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_split_puts_the_all_displays_worker_back() {
+        let (mut sup, settings) = supervisor_on_all_displays();
+        sup.workers.get_mut("default").expect("slot").child = Some(idle_child());
+        let old = sup.workers["default"].child.as_ref().map(Child::id);
+        sup.worker_exe = PathBuf::from("/usr/bin/false");
+        sup.apply_with_monitors("D2", "/b".into(), None, &settings, &three())
+            .expect("spawn");
+        for _ in 0..100 {
+            thread::sleep(Duration::from_millis(10));
+            sup.poll();
+            if sup.workers.contains_key("default") {
+                break;
+            }
+        }
+        assert_eq!(shown(&sup), [("default", "/a")]);
+        assert_eq!(sup.workers["default"].child.as_ref().map(Child::id), old);
         assert!(sup.retiring.is_empty());
     }
 }
