@@ -9,6 +9,8 @@ pub mod archive;
 #[cfg(any(windows, target_os = "linux"))]
 #[cfg_attr(target_os = "linux", path = "linux/autostart.rs")]
 pub mod autostart;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod browse;
 pub mod catalog;
 #[cfg(any(windows, target_os = "linux"))]
 #[cfg_attr(target_os = "linux", path = "linux/hotkeys.rs")]

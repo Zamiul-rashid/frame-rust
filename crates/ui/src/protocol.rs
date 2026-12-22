@@ -111,6 +111,9 @@ pub const TRAY_LOGO_PNG: &[u8] = include_bytes!("../assets/tray.png");
 #[derive(Debug, Clone, Default)]
 pub struct PreviewRegistry {
     map: Arc<RwLock<HashMap<String, PathBuf>>>,
+    /// Files of the open Browse Folder picker, served under `browse/`.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub browse: crate::browse::BrowseRegistry,
 }
 
 impl PreviewRegistry {
@@ -165,6 +168,10 @@ pub fn serve_ui_request(
             .body(Cow::Borrowed(APP_LOGO_PNG))
             .unwrap_or_else(|_| Response::new(Cow::Borrowed(b"".as_slice()))),
         other => {
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(rest) = other.strip_prefix("browse/") {
+                return crate::browse::serve(&previews.browse, rest);
+            }
             if let Some(encoded_key) = other.strip_prefix("preview/") {
                 serve_preview(previews, encoded_key, request.uri().query())
             } else {
@@ -850,7 +857,7 @@ fn build_unless_known_broken(cache_file: &Path, path: &Path) -> Option<Vec<u8>> 
     Some(jpeg)
 }
 
-fn load_or_build_thumbnail(key: &str, path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn load_or_build_thumbnail(key: &str, path: &Path) -> Option<Vec<u8>> {
     let stamp = file_stamp(path)?;
     let cache_dir = thumbnail_cache_dir();
     let cache_file = cache_dir.join(format!("{key}_{stamp}.jpg"));
