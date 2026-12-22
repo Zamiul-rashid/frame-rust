@@ -1889,7 +1889,11 @@
     const insp = document.getElementById("insp-preview");
     if (insp.dataset.animSrc && insp.src === insp.dataset.animSrc) insp.src = insp.dataset.staticSrc;
   }
-  window.addEventListener("blur", stopMovingPreviews);
+  window.addEventListener("blur", () => {
+    document.documentElement.classList.add("is-inactive");
+    stopMovingPreviews();
+  });
+  window.addEventListener("focus", () => document.documentElement.classList.remove("is-inactive"));
 
   function stopHoverAnimation(card) {
     if (hoverAnimTimer) {

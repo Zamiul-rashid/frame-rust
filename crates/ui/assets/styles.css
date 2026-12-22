@@ -2513,6 +2513,9 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 .filter-reset-btn:hover:not(:disabled) { background: var(--control-hover); }
 .ws-dl-progress { background: rgba(0, 0, 0, 0.24); }
 
+/* A window in the background does not need its endless indicators to move. */
+.is-inactive :is(.ws-dl-spinner, .is-indeterminate) { animation-play-state: paused !important; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 1ms !important; animation-duration: 1ms !important; }
   .wp-card:hover .wp-card-img { transform: none; }
