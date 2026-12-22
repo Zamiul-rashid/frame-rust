@@ -1620,7 +1620,10 @@
       resEl.hidden = true;
     }
 
-    document.getElementById("ws-insp-size").textContent =
+    // Without a size, the licence chip next to it says all there is.
+    const sizeEl = document.getElementById("ws-insp-size");
+    sizeEl.hidden = !(item.fileSizeBytes > 0) && !item.installed;
+    sizeEl.textContent =
       item.fileSizeBytes > 0 ? formatBytes(item.fileSizeBytes) : (item.license || t("common.free", "Free"));
     document.getElementById("ws-insp-subs").textContent =
       item.installed ? t("common.downloaded", "Downloaded") : (item.license || t("common.free", "Free"));
@@ -1845,6 +1848,7 @@
     const resEl = document.getElementById("ws-insp-res");
     resEl.hidden = false;
     resEl.textContent = t("discover.freeMit", "Free · MIT");
+    document.getElementById("ws-insp-size").hidden = false;
     document.getElementById("ws-insp-size").textContent = item.audioReactive
       ? t("filter.audioResponsive", "Audio Reactive")
       : t("discover.interactive", "Interactive");
@@ -2575,6 +2579,7 @@
     } else {
       resEl.hidden = true;
     }
+    document.getElementById("ws-insp-size").hidden = false;
     document.getElementById("ws-insp-size").textContent = formatBytes(item.fileSizeBytes);
     document.getElementById("ws-insp-subs").textContent = t("workshop.subscribers", "{count} subs", {
       count: formatCount(item.subscriptions),
