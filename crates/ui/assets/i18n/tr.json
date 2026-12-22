@@ -644,6 +644,7 @@
   "settings.allowWebRedirects": "Web duvar kağıtlarının web sitelerini açmasına izin ver",
   "settings.allowWebRedirectsDesc": "Kapalı olması daha güvenlidir. Bir https web sitesinden yüklenen duvar kağıtları için açın.",
   "linux.drop.subtitle": "MP4, MKV, WebM, GIF, PNG, JPG, HTML ve duvar kağıdı proje klasörlerini destekler",
+  "settings.hotkey.gnomeNote": "GNOME'da genel kısayollar için 48 veya daha yeni bir sürüm gerekir.",
   "linux.header.importTitle": "Yerel video, görsel, web, sahne veya Live2D (.model3.json) duvar kağıdı ekle",
   "setup.enable": "Etkinleştir",
   "setup.notInstalled": "Duvar kağıtları için frame-rust GNOME uzantısı gerekir. frame-rust paketini (veya uzantı dosyalarını) kurun, ardından oturumu kapatıp yeniden açın.",
