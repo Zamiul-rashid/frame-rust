@@ -924,6 +924,7 @@ fn parse_motionbgs_html(
         }
         let preview_url = html_attr(block, "src")
             .map(|src| absolute_https_url(MOTIONBGS_BASE, &src))
+            .filter(|url| validate_allowed_download_url(url).is_ok())
             .unwrap_or_default();
         let resolution = html_class_text(block, "frm")
             .map(|raw| strip_html_basic(&raw))
@@ -1036,6 +1037,7 @@ fn parse_wallsflow_html(
         }
         let preview_url = html_first_tag(block, "img")
             .and_then(|tag| html_attr(tag, "src"))
+            .filter(|url| validate_allowed_download_url(url).is_ok())
             .unwrap_or_default();
         let item_id = wallsflow_item_id(&source_url);
         let id = format!("wf-{item_id}");
