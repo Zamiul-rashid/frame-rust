@@ -2643,6 +2643,9 @@ impl UiApp {
                 std::thread::spawn(move || {
                     let result = fetch_external_source_page(&query, &installed_ids);
                     let _ = tx.send(result);
+                    // Show the page now, not at the loop's next timed wake-up.
+                    #[cfg(target_os = "linux")]
+                    crate::window::wake_main_loop();
                 });
             }
             UiRequest::DownloadExternalWallpaper { item, apply } => {
@@ -2983,6 +2986,9 @@ impl UiApp {
                 std::thread::spawn(move || {
                     let result = fetch_workshop_page(&query, &installed_ids);
                     let _ = tx.send(result);
+                    // Show the page now, not at the loop's next timed wake-up.
+                    #[cfg(target_os = "linux")]
+                    crate::window::wake_main_loop();
                 });
             }
             UiRequest::OpenSteamWorkshop { id } => match open_in_steam_client(&id) {
