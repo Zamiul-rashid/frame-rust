@@ -31,6 +31,8 @@
 1. Download **`frame-rust-*-win64-setup.msi`** (installer) or **`frame-rust-*-win64-portable.zip`** from **[GitHub Releases](https://github.com/aliumutidiz/frame-rust/releases/latest)**.
 2. Run **`frame-rust.exe`** — hardware-accelerated video (`libmpv-2.dll`, LGPL-2.1) is bundled.
 
+**Linux** (experimental): see the [Linux user guide](docs/linux/USER_GUIDE.md).
+
 | Content Type | Wallpaper Engine / Steam Required? |
 | --- | --- |
 | **Video, Image, GIF, Web, Live2D (`.model3.json` / `.zip` / `.7z`), App (`.exe`), Free Sources** (Wallhaven, NASA, Wikimedia, MotionBGs; Wallsflow browse only) | **No** — works standalone out of the box |
