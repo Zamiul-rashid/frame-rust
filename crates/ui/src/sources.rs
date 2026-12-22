@@ -977,20 +977,25 @@ fn fetch_wallsflow_page(
 ) -> Result<ExternalSourcePageResult, String> {
     let page = query.page.max(1);
 
-    // Category browsing paginates anonymously (`/live-wallpapers/page/N/`).
-    let listing = "/live-wallpapers/";
-    let first_html =
-        String::from_utf8_lossy(&http_get_bytes(WALLSFLOW_HOST, listing, MAX_JSON_BYTES)?)
-            .into_owned();
-    let base = pagination_base(&first_html).unwrap_or_else(|| "/live-wallpapers/page/".to_string());
-    let total_pages = pagination_max_page(&first_html, &base).max(1);
-    if page == 1 {
-        return parse_wallsflow_html(&first_html, installed_ids, 1, total_pages);
-    }
-    let path = format!("{base}{page}/");
+    // Category browsing paginates anonymously (`/live-wallpapers/page/N/`). Each page links the
+    // last one, so any page is one request.
+    let path = wallsflow_listing_path(page);
     let html = String::from_utf8_lossy(&http_get_bytes(WALLSFLOW_HOST, &path, MAX_JSON_BYTES)?)
         .into_owned();
+    let total_pages = pagination_max_page(&html, WALLSFLOW_PAGES).max(page);
     parse_wallsflow_html(&html, installed_ids, page, total_pages)
+}
+
+/// Path prefix of the numbered pages of the Wallsflow live wallpaper listing.
+const WALLSFLOW_PAGES: &str = "/live-wallpapers/page/";
+
+/// Path of listing page `page`; page 1 has no number.
+fn wallsflow_listing_path(page: u32) -> String {
+    if page <= 1 {
+        "/live-wallpapers/".to_string()
+    } else {
+        page_path(WALLSFLOW_PAGES, page)
+    }
 }
 
 fn parse_wallsflow_html(
@@ -1804,6 +1809,17 @@ mod tests {
         assert_eq!(item.wallpaper_type, "Video");
         assert!(!item.installed);
         assert!(page.total_pages == 1);
+    }
+
+    #[test]
+    fn a_later_wallsflow_page_is_one_request_that_knows_the_page_count() {
+        assert_eq!(wallsflow_listing_path(1), "/live-wallpapers/");
+        assert_eq!(wallsflow_listing_path(3), "/live-wallpapers/page/3/");
+        // As on page 3: the links to the pages around it, and to the last one.
+        let html = r#"<a href="https://wallsflow.com/live-wallpapers/page/2/">2</a>
+            <a href="https://wallsflow.com/live-wallpapers/page/4/">4</a>
+            <a href="https://wallsflow.com/live-wallpapers/page/147/">147</a>"#;
+        assert_eq!(pagination_max_page(html, WALLSFLOW_PAGES), 147);
     }
 
     #[test]
