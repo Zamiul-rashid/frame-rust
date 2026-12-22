@@ -114,13 +114,6 @@
     const root = document.documentElement;
     if (platform !== "linux" || root.dataset.platform === "linux") return;
     root.dataset.platform = "linux";
-    // Still images (played through libmpv) and loose GIF files are library types of their own;
-    // without them they are counted but filtered out.
-    for (const type of ["GIF", "Image"]) {
-      LIB_TYPES.push(type);
-      state.libFilters.types.add(type);
-    }
-    buildFilterDrawers();
     for (const chip of document.querySelectorAll("#app-rule-chips .quick-chip")) {
       // OBS is `obs64.exe` on Windows but `obs` here.
       chip.dataset.quickExe = chip.dataset.quickExe.replace(/\.exe$/i, "").toLowerCase()
@@ -291,7 +284,9 @@
   }
 
   const WE_TYPES = ["Scene", "Video", "Web", "Application"];
-  const LIB_TYPES = ["Scene", "Video", "Web", "Application", "Live2D"];
+  // Still images and loose GIF files are library types of their own; without them they are counted
+  // but filtered out.
+  const LIB_TYPES = ["Scene", "Video", "Web", "Application", "Live2D", "GIF", "Image"];
   const WE_RATINGS = ["Everyone", "Questionable", "Mature"];
   const WE_RESOLUTIONS = [
     "1920 x 1080",
