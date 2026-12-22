@@ -1,14 +1,66 @@
 # Experimental Linux support (x86_64)
 
-Linux support covers headless tools and experimental Wayland desktop wallpapers on x86_64. The Windows application and
-release workflows retain their existing behavior.
+Linux support covers the manager app with its tray icon, desktop wallpapers on Wayland and headless
+tools, on x86_64. The Windows application and release workflows retain their existing behavior.
+
+This page is for people who build or change the code. To use the app, read:
+
+- [User guide](linux/USER_GUIDE.md)
+- [Making wallpapers](linux/MAKE_WALLPAPERS.md)
+- [Troubleshooting](linux/TROUBLESHOOTING.md)
+- [GNOME details and known limits](linux/GNOME.md)
+- [Manual test list](linux/MANUAL_TESTS.md)
+
+## How the pieces fit together
+
+| Piece | Source | Job |
+| --- | --- | --- |
+| `frame-rust` (manager) | `crates/ui` | Window, tray icon, settings, library, downloads. Starts and stops workers. |
+| `frame-tools run-wallpaper` (worker) | `crates/tools` | One process per wallpaper assignment. Draws the wallpaper. |
+| Desktop host | `crates/desktop-host` | Wallpaper windows, monitors and auto-pause on Wayland |
+| GNOME Shell extension | `linux/gnome-shell-extension` | Keeps worker windows behind everything; reports windows, lock and cursor over D-Bus |
+| Renderer, scripts, formats | `crates/render`, `script`, `scene`, `pkg` | Scenes and Live2D through wgpu (Vulkan) |
+| Video, web, audio | `crates/video`, `web`, `audio` | libmpv, WebKitGTK, PulseAudio capture and MPRIS |
+
+GNOME uses the extension. Compositors with `wlr-layer-shell` use a second backend (see the
+Hyprland section). The manager saves settings, then starts a worker with `--monitor` for each
+display that has its own wallpaper.
+
+## Compared with Windows
+
+| Feature | Linux |
+| --- | --- |
+| Video, picture, GIF, web, scene and Live2D wallpapers | Supported |
+| Application (`.exe`) wallpapers | Not supported |
+| One wallpaper spanned over several displays | Not supported |
+| Clicks on wallpapers | Not delivered; cursor movement is, on GNOME |
+| Self-update | Not supported; the app opens the release page |
+| Global shortcuts | Through the desktop portal; GNOME 48 or newer |
+| Media information for visualisers | Through MPRIS, without album art |
+| Volume slider of web wallpapers | No effect (the same as on Windows) |
+| Ready-made package | None published yet; build the `.deb` |
+| Tested desktops | GNOME 50 mainly; GNOME 51 in a virtual machine; Hyprland basics only |
+
+While **Default display** is set to one display, **All Displays** and **Clone** cover only that
+display. This is a known limit.
+
+## Ubuntu dependencies
+
+The Linux CI job installs these, and they are enough to build and test:
+
+```sh
+sudo apt install build-essential pkg-config libasound2-dev libwayland-dev libvulkan1 \
+  mesa-vulkan-drivers fonts-dejavu-core libwebkit2gtk-4.1-dev libgtk-3-dev dbus
+```
+
+Running also needs `libmpv2` for video.
 
 ## Arch Linux dependencies
 
 Install the build tools, ALSA headers, Vulkan loader and fallback fonts:
 
 ```sh
-sudo pacman -S --needed base-devel alsa-lib wayland vulkan-icd-loader ttf-dejavu
+sudo pacman -S --needed base-devel alsa-lib wayland vulkan-icd-loader ttf-dejavu webkit2gtk-4.1 gtk3
 ```
 
 Use stable Rust with Cargo, rustfmt and Clippy. If you manage Rust through
@@ -27,15 +79,12 @@ Lavapipe ICD. Neither X11 nor a Wayland compositor is required for headless rend
 ## Build and test
 
 ```sh
-cargo build --locked -p frame-tools
-cargo check --locked -p frame-pkg -p frame-scene -p frame-script -p frame-render \
-  -p frame-audio -p frame-video -p frame-desktop-host -p frame-tools
+cargo build --locked --release -p frame-ui -p frame-tools
 cargo xtask ci
 ```
 
 On Linux `cargo xtask ci` runs workspace formatting, strict Clippy and tests
-for the supported packages and `xtask`. It uses `--locked` for Clippy and tests.
-The UI and web crates remain workspace members. To lock the entry point too,
+for every crate and `xtask`. It uses `--locked` for Clippy and tests. To lock the entry point too,
 run `cargo run --locked --package xtask -- ci`, as the Linux CI job does.
 To run only the synthetic CLI smoke test, use
 `cargo test --locked -p frame-tools --test linux_headless`.
@@ -57,6 +106,15 @@ printf 'pcm.!default { type null }\n' > "$alsa_config"
 ALSA_CONFIG_PATH="$alsa_config" cargo xtask ci
 rm "$alsa_config"
 ```
+
+Tests that need the D-Bus services run against mocks on a private bus:
+
+```sh
+env -u WAYLAND_DISPLAY -u DISPLAY dbus-run-session -- bash linux/scripts/run-dbus-tests.sh
+```
+
+`linux/scripts/headless-gnome.sh` starts a separate headless GNOME Shell for tests that need the
+extension, without touching your desktop session.
 
 ## Headless CLI
 
@@ -93,7 +151,9 @@ Do not distribute proprietary Wallpaper Engine assets or Workshop content.
 | --- | --- | --- |
 | Settings | `XDG_CONFIG_HOME` | `$HOME/.config/frame-rust/settings.json` |
 | Catalog and downloads | `XDG_DATA_HOME` | `$HOME/.local/share/frame-rust/{catalog,downloads}` |
-| Shader cache | `XDG_CACHE_HOME` | `$HOME/.cache/frame-rust/shader-cache` |
+| Caches | `XDG_CACHE_HOME` | `$HOME/.cache/frame-rust/{thumbs,shader-cache,ui-webview,animated-webp}` |
+| Logs | `XDG_STATE_HOME` | `$HOME/.local/state/frame-rust/logs` |
+| Start at login | `XDG_CONFIG_HOME` | `$HOME/.config/autostart/io.github.frame_rust.Manager.desktop` |
 
 Linux uses the default when the corresponding XDG variable is unset, empty
 or relative.
@@ -206,7 +266,8 @@ linux/packaging/build-appimage.sh     # AppDir, plus an AppImage if appimagetool
 `--profile dev` builds a quick unoptimized package for testing. The `.deb`
 installs both programs in `/usr/lib/frame-rust/` with links in `/usr/bin`, the
 GNOME Shell extension, desktop entries, icons and AppStream metadata. It has no
-maintainer scripts: after installing, log out and back in and run
+maintainer scripts: after installing, log out and back in. The extension is then
+installed but off; press **Enable** in the app's notice, or run
 `gnome-extensions enable frame-rust@zamiul-rashid.github.io`. Its library
 dependencies come from the machine that builds it (`dpkg-shlibdeps`), so build
 on the oldest release you want to support. In particular, packages built on
