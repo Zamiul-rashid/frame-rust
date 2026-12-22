@@ -2022,29 +2022,56 @@
     still.width = 0;
     const first = new Image();
     first.referrerPolicy = "no-referrer";
-    const draw = () => {
-      if (img._url !== url) return;
+    const paint = (source, width, height) => {
+      if (img._url !== url || !width) return;
       // No larger than it is shown: a long list keeps hundreds of these.
       const shown = (host.clientWidth || 384) * (window.devicePixelRatio || 1);
-      const scale = Math.min(1, shown / first.naturalWidth);
-      still.width = Math.round(first.naturalWidth * scale);
-      still.height = Math.round(first.naturalHeight * scale);
-      still.getContext("2d").drawImage(first, 0, 0, still.width, still.height);
+      const scale = Math.min(1, shown / width);
+      still.width = Math.round(width * scale);
+      still.height = Math.round(height * scale);
+      still.getContext("2d").drawImage(source, 0, 0, still.width, still.height);
     };
-    // A grid card (`host`) waits its turn; the inspector's one picture loads at once.
+    const draw = () => paint(first, first.naturalWidth, first.naturalHeight);
+    // A grid card (`host`) waits its turn; the inspector's one picture loads at once. Until it is
+    // there, and if it cannot be had, the inspector shows what the grid card already has.
     if (queued) {
       window.FramePreviews.add(host, first, url, draw, () => { still.width = 0; });
     } else {
+      const card = loadedCardPicture(url);
+      if (card) paint(card, card.naturalWidth || card.width, card.naturalHeight || card.height);
+      let tries = 1;
       first.onload = draw;
+      first.onerror = () => {
+        if (img._url !== url || tries >= INSPECTOR_TRIES) return;
+        tries += 1;
+        setTimeout(() => {
+          if (img._url !== url) return;
+          first.removeAttribute("src");
+          first.src = url;
+        }, 1000);
+      };
       first.src = url;
     }
     playPreview(img, host.matches(":hover") && document.hasFocus());
+  }
+
+  /** How often the inspector asks for its large picture. */
+  const INSPECTOR_TRIES = 3;
+
+  /** The picture of `url` that a Discover card shows already, as an `img` or a drawn canvas. */
+  function loadedCardPicture(url) {
+    for (const el of document.querySelectorAll(".wp-card-img")) {
+      if (el._url === url && el._still && el._still.width > 0) return el._still;
+      if (el.getAttribute("src") === url && el.complete && el.naturalWidth > 0) return el;
+    }
+    return null;
   }
 
   /** Shows a picture that does not move in an `img` that `stillPreview` may have used before. */
   function plainPreview(img, url) {
     if (img._still) {
       img._url = null;
+      img.onload = null;
       img._still.hidden = true;
       img.hidden = false;
     }
@@ -2053,10 +2080,15 @@
 
   function playPreview(img, on) {
     if (!img._url) return;
+    const show = (moving) => {
+      img.hidden = !moving;
+      img._still.hidden = moving;
+    };
+    // The still frame stays until the moving picture is there, so nothing flashes empty.
+    img.onload = on ? () => show(true) : null;
+    show(false);
     if (on) img.src = img._url;
     else img.removeAttribute("src");
-    img.hidden = !on;
-    img._still.hidden = on;
   }
 
   /** Stops every preview that is moving under the pointer; a window in the background gets no `mouseleave`. */
