@@ -11,6 +11,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::hwdec;
 use crate::error::{Result, VideoError};
 use crate::mpv_ffi::{
     MPV_RENDER_UPDATE_FRAME, MpvEventKind, MpvHandle, MpvLibrary, MpvRenderParam,
@@ -23,9 +24,6 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_EDGE: u32 = 4096;
 /// Frames with more pixels than this (1080p, in coded macroblocks) are worth a hardware decoder.
 const SOFTWARE_PIXELS: i64 = 1920 * 1088;
-/// Decoders tried for larger videos. VA-API comes first because it normally runs on the
-/// integrated GPU, so a laptop's discrete one can stay asleep.
-const HARDWARE_DECODERS: &str = "vaapi-copy,auto-copy-safe";
 /// Row and buffer alignment recommended by `render.h` for the software renderer.
 const ALIGN: usize = 64;
 
@@ -219,9 +217,16 @@ impl SoftwareVideo {
         }
     }
 
-    /// Switches to a hardware decoder, keeping software decoding if none works.
+    /// Switches to a hardware decoder of the GPU that renders the scene, keeping software
+    /// decoding if none works.
     fn use_hardware(&mut self) {
-        if let Err(error) = self.handle.set_property_string("hwdec", HARDWARE_DECODERS) {
+        let (gpu, decoders) = hwdec::for_software_frames();
+        if let Some(node) = &decoders.vaapi_device {
+            let _ = self
+                .handle
+                .set_property_string("vaapi-device", &node.to_string_lossy());
+        }
+        if let Err(error) = self.handle.set_property_string("hwdec", decoders.copy) {
             tracing::debug!(%error, "keeping software decoding");
             return;
         }
@@ -235,6 +240,10 @@ impl SoftwareVideo {
                 let _ = self.render();
             }
             std::thread::sleep(Duration::from_millis(2));
+        }
+        if self.hardware_decoder().is_none() {
+            let codec = self.handle.get_property_string("video-format");
+            hwdec::warn_software(gpu.map(|gpu| gpu.vendor), &codec.unwrap_or_default());
         }
     }
 

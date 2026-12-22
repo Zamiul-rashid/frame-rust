@@ -5,7 +5,8 @@
 //! is needed to build. An [`EglWindow`] owns a `wl_egl_window`, an EGL window surface and an
 //! OpenGL context; it is created, made current, used and dropped on the render thread only.
 
-use std::ffi::{c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -16,6 +17,17 @@ use crate::error::{Result, VideoError};
 
 /// `EGL_PLATFORM_WAYLAND_KHR` from `EGL_KHR_platform_wayland` / EGL 1.5.
 const EGL_PLATFORM_WAYLAND_KHR: egl::Enum = 0x31D8;
+
+/// `EGL_DEVICE_EXT` from `EGL_EXT_device_query`.
+const EGL_DEVICE_EXT: i32 = 0x322C;
+
+/// `EGL_DRM_RENDER_NODE_FILE_EXT` from `EGL_EXT_device_drm_render_node`.
+const EGL_DRM_RENDER_NODE_FILE_EXT: i32 = 0x3377;
+
+/// `eglQueryDisplayAttribEXT(EGLDisplay, EGLint, EGLAttrib*)`.
+type FnQueryDisplayAttrib = unsafe extern "system" fn(*mut c_void, i32, *mut isize) -> u32;
+/// `eglQueryDeviceStringEXT(EGLDeviceEXT, EGLint)`.
+type FnQueryDeviceString = unsafe extern "system" fn(*mut c_void, i32) -> *const c_char;
 
 /// `EGL_SUCCESS`: what `eglGetError` reports when a call failed without recording why.
 const EGL_SUCCESS: c_int = 0x3000;
@@ -355,6 +367,42 @@ impl EglWindow {
                 0,
             );
         }
+    }
+
+    /// The DRM render node of the GPU this context draws on, from `EGL_EXT_device_query` and
+    /// `EGL_EXT_device_drm_render_node`; `None` when EGL does not say.
+    pub(crate) fn render_node(&self) -> Option<PathBuf> {
+        let egl = &self.shared.egl;
+        let client = egl
+            .query_string(None, egl::EXTENSIONS)
+            .ok()?
+            .to_str()
+            .ok()?;
+        if !client.contains("EGL_EXT_device_query") && !client.contains("EGL_EXT_device_base") {
+            return None;
+        }
+        let attrib = egl.get_proc_address("eglQueryDisplayAttribEXT")?;
+        let string = egl.get_proc_address("eglQueryDeviceStringEXT")?;
+        // SAFETY: the client extension above provides both functions with these signatures.
+        let (attrib, string) = unsafe {
+            (
+                std::mem::transmute::<extern "system" fn(), FnQueryDisplayAttrib>(attrib),
+                std::mem::transmute::<extern "system" fn(), FnQueryDeviceString>(string),
+            )
+        };
+        let mut device = 0isize;
+        // SAFETY: `display` is an initialized display and `device` outlives the call.
+        if unsafe { attrib(self.shared.display.as_ptr(), EGL_DEVICE_EXT, &mut device) } == 0 {
+            return None;
+        }
+        // SAFETY: `device` is the `EGLDeviceEXT` just returned; an unsupported name yields null.
+        let node = unsafe { string(device as *mut c_void, EGL_DRM_RENDER_NODE_FILE_EXT) };
+        if node.is_null() {
+            return None;
+        }
+        // SAFETY: a non-null result is a NUL-terminated string owned by EGL.
+        let node = unsafe { CStr::from_ptr(node) };
+        Some(PathBuf::from(node.to_str().ok()?))
     }
 
     /// Resolves an OpenGL function through `eglGetProcAddress`; null when unknown.

@@ -28,6 +28,18 @@ pub use player::{
 };
 pub use scaling::{MpvScalingOptions, VideoScaleMode};
 
+/// Says whether the user asked for the discrete GPU, for players created afterwards.
+///
+/// On Linux, video is otherwise decoded on the GPU that renders it, so that a hybrid laptop's
+/// NVIDIA GPU stays unused; with `true` NVDEC is preferred. No-op elsewhere (the Windows player
+/// takes its adapter from [`VideoPlayerConfig::d3d11_adapter`]).
+pub fn set_high_performance(enabled: bool) {
+    #[cfg(target_os = "linux")]
+    linux::set_high_performance(enabled);
+    #[cfg(not(target_os = "linux"))]
+    let _ = enabled;
+}
+
 /// Returns the crate identifier for smoke testing the workspace layout.
 #[must_use]
 pub const fn crate_name() -> &'static str {

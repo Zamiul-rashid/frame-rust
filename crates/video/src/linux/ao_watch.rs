@@ -16,34 +16,42 @@ const MAX_INTERVAL: Duration = Duration::from_secs(2);
 
 type Stop = Arc<(Mutex<bool>, Condvar)>;
 
-/// The watch thread, stopped and joined on drop.
-pub(crate) struct AoWatch {
+/// A watch thread, stopped and joined on drop.
+pub(crate) struct Watch {
     stop: Stop,
     thread: Option<JoinHandle<()>>,
 }
 
-impl AoWatch {
-    /// Starts watching; `None` (logged) if the thread cannot be spawned.
-    pub(super) fn start(mpv: BorrowedHandle) -> Option<Self> {
+impl Watch {
+    /// Watches the audio output; `None` (logged) if the thread cannot be spawned.
+    pub(super) fn audio(mpv: BorrowedHandle) -> Option<Self> {
+        Self::spawn("frame-video-audio", move |stop| watch(&mpv, stop))
+    }
+
+    /// Runs `body` on a thread of its own; it must return once [`wait`] returns `false`.
+    pub(super) fn spawn(
+        name: &str,
+        body: impl FnOnce(&(Mutex<bool>, Condvar)) + Send + 'static,
+    ) -> Option<Self> {
         let stop = Stop::default();
         let thread_stop = Arc::clone(&stop);
         let spawned = thread::Builder::new()
-            .name("frame-video-audio".to_owned())
-            .spawn(move || watch(&mpv, &thread_stop));
+            .name(name.to_owned())
+            .spawn(move || body(&thread_stop));
         match spawned {
             Ok(thread) => Some(Self {
                 stop,
                 thread: Some(thread),
             }),
             Err(error) => {
-                tracing::warn!(%error, "cannot watch the video's audio output");
+                tracing::warn!(%error, name, "cannot start a video watch thread");
                 None
             }
         }
     }
 }
 
-impl Drop for AoWatch {
+impl Drop for Watch {
     fn drop(&mut self) {
         let (flag, wake) = &*self.stop;
         *flag.lock().unwrap_or_else(PoisonError::into_inner) = true;
@@ -55,7 +63,7 @@ impl Drop for AoWatch {
 }
 
 /// Returns `true` when `duration` passed, `false` when asked to stop.
-fn wait((flag, wake): &(Mutex<bool>, Condvar), duration: Duration) -> bool {
+pub(super) fn wait((flag, wake): &(Mutex<bool>, Condvar), duration: Duration) -> bool {
     let guard = flag.lock().unwrap_or_else(PoisonError::into_inner);
     let (guard, _) = wake
         .wait_timeout_while(guard, duration, |stop| !*stop)

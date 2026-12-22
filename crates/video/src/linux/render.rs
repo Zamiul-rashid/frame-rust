@@ -7,6 +7,7 @@
 //! join, then the caller destroys the mpv core (after the render context was freed here).
 
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -262,13 +263,20 @@ struct ThreadInput {
     wl_surface: usize,
     width: u32,
     height: u32,
+    prepare: Prepare,
 }
+
+/// Run with the DRM render node of the GL context (when EGL tells it) before the mpv render
+/// context is created, which is when libmpv loads its hardware decoder interops.
+pub(crate) type Prepare = Box<dyn FnOnce(Option<PathBuf>) + Send>;
 
 /// Handle to a running render thread.
 pub(crate) struct RenderThread {
     /// Reopens the audio output after a sound server restart; dropped (joined) with the thread,
     /// hence before the mpv core.
-    pub(crate) audio_watch: Option<super::ao_watch::AoWatch>,
+    pub(crate) audio_watch: Option<super::ao_watch::Watch>,
+    /// Reports a video that ends up decoded on the CPU; joined like `audio_watch`.
+    pub(crate) decoder_watch: Option<super::ao_watch::Watch>,
     shared: Arc<RenderShared>,
     worker: Option<JoinHandle<()>>,
 }
@@ -288,6 +296,7 @@ impl RenderThread {
         wl_surface: *mut c_void,
         width: u32,
         height: u32,
+        prepare: Prepare,
     ) -> Result<Self> {
         let shared = Arc::new(RenderShared {
             signal: Mutex::new(RenderSignal::default()),
@@ -301,6 +310,7 @@ impl RenderThread {
             wl_surface: wl_surface as usize,
             width,
             height,
+            prepare,
         };
         let (ready_tx, ready_rx) = mpsc::channel();
         let thread_shared = Arc::clone(&shared);
@@ -312,6 +322,7 @@ impl RenderThread {
         // before the caller can destroy the mpv core or the window.
         let this = Self {
             audio_watch: None,
+            decoder_watch: None,
             shared,
             worker: Some(worker),
         };
@@ -366,6 +377,7 @@ impl Drop for RenderThread {
     fn drop(&mut self) {
         // While frames are still being consumed, so that the core can answer it.
         self.audio_watch = None;
+        self.decoder_watch = None;
         self.stop_and_join();
     }
 }
@@ -393,6 +405,7 @@ fn render_main(input: ThreadInput, shared: Arc<RenderShared>, ready: mpsc::Sende
         let _ = ready.send(Err(err));
         return;
     }
+    (input.prepare)(egl.render_node());
     // SAFETY: `mpv` is initialized and outlives the thread (start's contract); `egl` is current
     // and boxed (stable address), and is declared before `context`, so it drops after it.
     let context = match unsafe {

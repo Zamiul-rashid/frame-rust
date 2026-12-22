@@ -370,6 +370,7 @@ pub(crate) fn cmd_run_wallpaper(args: &[String]) -> Result<(), String> {
         settings.muted
     };
     let high_perf = has_flag(flag_args, "--high-perf") || settings.high_perf_gpu;
+    frame_video::set_high_performance(high_perf);
 
     if has_flag(flag_args, "--save") {
         settings.target_fps = fps;

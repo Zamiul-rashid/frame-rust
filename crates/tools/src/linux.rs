@@ -147,7 +147,7 @@ pub(crate) fn cmd_bench_video(args: &[String]) -> Result<(), String> {
     );
     for (label, backend) in [
         (
-            "A: libmpv/EGL, hwdec=auto-safe",
+            "A: libmpv/EGL, hardware decoding",
             MpvRenderBackend::default(),
         ),
         (

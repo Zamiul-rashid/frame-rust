@@ -6,6 +6,7 @@
 
 mod ao_watch;
 mod egl;
+mod hwdec;
 mod render;
 mod software;
 
@@ -14,6 +15,7 @@ use std::sync::Arc;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
+pub(crate) use hwdec::set_high_performance;
 pub(crate) use render::RenderThread;
 pub use software::SoftwareVideo;
 
@@ -49,9 +51,10 @@ const TUNING_OPTIONS: [(&str, &str); 23] = [
     ("dscale", "bilinear"),
 ];
 
-/// Backend options for the render API: `vo=libmpv` and `dither-depth=no`. The hardware decoder is
-/// chosen by [`hwdec_for`].
-const BACKEND_OPTIONS: [(&str, &str); 2] = [("vo", "libmpv"), ("dither-depth", "no")];
+/// Backend options for the render API. Decoding starts off: [`attach`] picks the decoders once
+/// it knows which GPU renders (see [`hwdec`]).
+const BACKEND_OPTIONS: [(&str, &str); 3] =
+    [("vo", "libmpv"), ("dither-depth", "no"), ("hwdec", "no")];
 
 /// The `ao` list. Neither mpv's `pipewire` output nor ALSA's default PCM on a PipeWire system is
 /// safe without a server: `libpipewire` can then deadlock in `pw_thread_loop_stop` while it
@@ -69,16 +72,6 @@ const fn audio_outputs(has_pipewire_pulse: bool) -> &'static str {
 fn installed(program: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
-}
-
-/// Returns the `hwdec` option: VA-API/NVDEC decoding with EGL interop where the driver allows
-/// (`auto-safe`, with a software fallback), or `no` for the `software` backend. The other
-/// Windows-only `MpvRenderBackend` variants (D3D11 modes) are ignored on Linux.
-const fn hwdec_for(backend: MpvRenderBackend) -> &'static str {
-    match backend {
-        MpvRenderBackend::SoftwareFallback => "no",
-        _ => "auto-safe",
-    }
 }
 
 /// First libmpv client API major version whose `mpv_opengl_init_params` has exactly two fields.
@@ -133,7 +126,6 @@ fn configure(handle: &MpvHandle, config: &VideoPlayerConfig) -> Result<()> {
     if let Err(error) = handle.set_option_string("ao", outputs) {
         tracing::debug!(%error, "keeping mpv's default audio outputs");
     }
-    handle.set_option_string("hwdec", hwdec_for(config.backend))?;
     handle.set_option_string("loop-file", if config.loop_file { "inf" } else { "no" })?;
     handle.set_option_string("mute", if config.muted { "yes" } else { "no" })?;
     let scale = config.scale_mode.mpv_properties();
@@ -177,18 +169,58 @@ where
         let _ = handle.set_property_f64("speed", speed);
     }
 
+    // Decoding is chosen on the render thread, between creating the GL context (which tells the
+    // GPU) and the mpv render context (which loads the decoder interops).
+    // The Windows-only D3D11 variants of `MpvRenderBackend` are ignored here.
+    let software = config.backend == MpvRenderBackend::SoftwareFallback;
+    let (chosen_tx, chosen_rx) = std::sync::mpsc::channel();
+    // SAFETY: the closure runs and is dropped on the render thread, which is joined before
+    // `handle` is dropped (see below).
+    let core = unsafe { handle.borrow() };
+    let prepare = Box::new(move |node| {
+        if software {
+            let _ = core.set_property_string("gpu-hwdec-interop", "no");
+            return;
+        }
+        let (gpu, decoders) = hwdec::for_window(node);
+        tracing::debug!(?gpu, hwdec = decoders.window, "video decoders");
+        if let Some(node) = &decoders.vaapi_device {
+            let _ = core.set_property_string("vaapi-device", &node.to_string_lossy());
+        }
+        for (name, value) in [
+            ("gpu-hwdec-interop", decoders.interop),
+            ("hwdec", decoders.window),
+        ] {
+            if let Err(error) = core.set_property_string(name, value) {
+                tracing::warn!(name, value, %error, "cannot choose the video decoder");
+            }
+        }
+        let _ = chosen_tx.send(gpu.map(|gpu| gpu.vendor));
+    });
     // SAFETY: `handle` is initialized. The render thread is joined when the `RenderThread` value
     // is dropped, including on `start`'s error paths (`Drop`), and `handle` is dropped after it:
     // here on error (locals drop in reverse order of declaration) and in `VideoPlayer` through its
     // field order (`render` before `handle`). The Wayland pointers come from the caller's window,
     // which must outlive both (see this function's contract).
     let mut render = unsafe {
-        RenderThread::start(lib, handle.as_raw(), wl_display, wl_surface, width, height)
+        RenderThread::start(
+            lib,
+            handle.as_raw(),
+            wl_display,
+            wl_surface,
+            width,
+            height,
+            prepare,
+        )
     }?;
+    if let Ok(vendor) = chosen_rx.try_recv() {
+        // SAFETY: the watch is owned by `render`, which is dropped before `handle` (see above).
+        render.decoder_watch = hwdec::watch_decoder(unsafe { handle.borrow() }, vendor);
+    }
     // A stream asked for without sound has its audio track off on purpose.
     if !config.stream_mode || config.stream_include_audio {
         // SAFETY: the watch is owned by `render`, which is dropped before `handle` (see above).
-        render.audio_watch = ao_watch::AoWatch::start(unsafe { handle.borrow() });
+        render.audio_watch = ao_watch::Watch::audio(unsafe { handle.borrow() });
     }
     Ok((handle, render))
 }
@@ -205,10 +237,9 @@ mod tests {
     }
 
     #[test]
-    fn backend_options_select_the_render_api_vo_and_safe_hwdec() {
+    fn backend_options_select_the_render_api_vo_and_defer_hwdec() {
         assert!(BACKEND_OPTIONS.contains(&("vo", "libmpv")));
-        assert_eq!(hwdec_for(MpvRenderBackend::default()), "auto-safe");
-        assert_eq!(hwdec_for(MpvRenderBackend::GpuD3d11), "auto-safe");
+        assert!(BACKEND_OPTIONS.contains(&("hwdec", "no")));
     }
 
     #[test]
@@ -240,10 +271,5 @@ mod tests {
     fn no_output_can_load_libpipewire_where_pipewire_pulse_serves() {
         assert_eq!(audio_outputs(true), "pulse");
         assert_eq!(audio_outputs(false), "pulse,alsa");
-    }
-
-    #[test]
-    fn software_backend_disables_hardware_decoding() {
-        assert_eq!(hwdec_for(MpvRenderBackend::SoftwareFallback), "no");
     }
 }
