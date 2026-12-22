@@ -31,6 +31,8 @@ use frame_render::{
 #[cfg(any(windows, target_os = "linux"))]
 use frame_render::{SceneAlignment, SceneMonitorSurface, SceneQualityConfig};
 
+#[cfg(any(windows, target_os = "linux"))]
+use crate::present_stall::PresentStalls;
 use crate::{has_flag, parse_str_flag};
 #[cfg(any(windows, target_os = "linux"))]
 use crate::{install_ctrlc_flag, parse_opt_u64_flag, parse_u64_flag};
@@ -596,6 +598,7 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
     let mut windows_revealed = ready_event.is_none();
     let mut next_frame = Instant::now();
     let mut unpainted = crate::unpainted_monitors(&host);
+    let mut stalls = PresentStalls::default();
     let mut prev_lbutton_down = false;
     let mut prev_cursor_xy: Option<(i32, i32)> = None;
     // Enable hardware-latched Raw Input button capture on-demand for interactive scenes
@@ -952,7 +955,10 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
                 }
             });
             if let Some(surf) = bundle.surfaces.get(dev) {
-                match surf.render_scene_frame(&bundle.gpu, &bundle.renderer, elapsed, cursor_norm) {
+                let outcome =
+                    surf.render_scene_frame(&bundle.gpu, &bundle.renderer, elapsed, cursor_norm);
+                stalls.observe(dev, &outcome);
+                match outcome {
                     Ok(()) => {
                         any_rendered = true;
                         unpainted.remove(dev);
@@ -965,6 +971,13 @@ pub(crate) fn cmd_run_scene(args: &[String]) -> Result<(), String> {
             } else {
                 all_rendered = false;
             }
+        }
+        if stalls.recover(&mut host, |dev| {
+            bundle.surfaces.remove(dev);
+        })? {
+            bundle.sync_with_host(&host)?;
+            static_frame_painted = false;
+            unpainted = crate::unpainted_monitors(&host);
         }
         if any_rendered {
             rendered_frames += 1;

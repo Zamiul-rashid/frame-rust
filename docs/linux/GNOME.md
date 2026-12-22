@@ -205,8 +205,6 @@ Log out and in to unload it from a running session.
   clicked, dragged and right-clicked, and focusing them does not pause the wallpaper. Not
   verified on real hardware or on GNOME 46 with desktop icons.
 - GNOME 47–49 are untested. NVIDIA and real KMS (non-virtual) outputs are untested.
-- On GNOME 51 a scene wallpaper can get stuck after one kind of monitor layout change (being
-  fixed).
 - While rendering, the worker wakes about 125 times per second (it waits for Wayland events in 8 ms slices so it never competes with the Vulkan presenter for the socket); 20 times while every monitor is paused.
 - Span (one wallpaper stretched over all monitors) is not implemented.
 

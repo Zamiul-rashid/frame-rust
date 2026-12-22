@@ -357,6 +357,51 @@ impl DesktopHost {
         Ok(out)
     }
 
+    /// Replaces the window of the monitor with connector name `name` by a new one, for a surface
+    /// the compositor stopped updating. Unknown names are ignored.
+    ///
+    /// GNOME (seen on 50 and 51) can leave a `wl_surface` with a `wp_fifo_v1` commit that it never
+    /// applies after a monitor layout change. Later commits queue behind it, so a new swapchain on
+    /// the same surface does not help; a new `wl_surface` does.
+    ///
+    /// The old window stays alive until the next [`Self::poll_events`], so the caller can drop
+    /// its renderer surface first and then make one for the new window in [`Self::windows`].
+    ///
+    /// # Errors
+    ///
+    /// Window creation or the wait for the first configure can fail.
+    pub fn recreate_window(&mut self, name: &str) -> Result<()> {
+        let Some(index) = self
+            .windows
+            .iter()
+            .position(|w| w.monitor().device_name == name)
+        else {
+            return Ok(());
+        };
+        let Some(monitor) = self.monitors_cache.iter().find(|m| m.device_name == name) else {
+            return Ok(());
+        };
+        let qh = self.queue.handle();
+        let window = WallpaperWindow::create(
+            &mut self.state,
+            &qh,
+            &self.conn,
+            monitor.clone(),
+            self.backend.kind(),
+        )?;
+        wait_configured(
+            &self.conn,
+            &mut self.queue,
+            &mut self.state,
+            std::slice::from_ref(&window),
+            false,
+        )?;
+        self.retired
+            .push(std::mem::replace(&mut self.windows[index], window));
+        self.windows[index].sync();
+        Ok(())
+    }
+
     /// Re-reads outputs and the extension layout, creates windows for added monitors, drops
     /// windows of removed ones, and refreshes updated ones in place.
     fn reconcile(&mut self, layout_changed: bool) -> Result<MonitorTopologyDiff> {

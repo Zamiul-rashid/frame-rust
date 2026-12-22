@@ -89,7 +89,7 @@ Tests that need a compositor run in a private headless GNOME Shell. See the head
 | Area | State |
 | --- | --- |
 | Ubuntu 26.04, GNOME 50 | Main tested system. Install, uninstall, start at login, tray, pause shortcut and wallpaper types passed in a virtual machine. |
-| Ubuntu 26.10, GNOME 51 | Passed in a virtual machine with software rendering, except a scene that can get stuck after one kind of monitor layout change (being fixed). |
+| Ubuntu 26.10, GNOME 51 | Passed in a virtual machine with software rendering. |
 | GNOME 46 | Partial checks only; see [known limits](GNOME.md#known-limits). |
 | GNOME 47, 48, 49 | Not run |
 | Several real monitors, real hotplug | Not run (virtual displays only) |

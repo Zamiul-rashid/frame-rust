@@ -15,7 +15,7 @@ wallpapers, see [Making wallpapers](MAKE_WALLPAPERS.md).
 | System | State |
 |---|---|
 | Ubuntu 26.04, GNOME 50 | The main tested system. |
-| Ubuntu 26.10, GNOME 51 | Passed tests in a virtual machine without a real graphics card. One known problem: after one kind of monitor layout change, a scene wallpaper can get stuck (being fixed). |
+| Ubuntu 26.10, GNOME 51 | Passed tests in a virtual machine without a real graphics card. |
 | GNOME 46 | The lowest supported version. It has [extra limits](GNOME.md#known-limits). The package built for Ubuntu 26.04 does not install on Ubuntu 24.04. |
 | GNOME 47, 48, 49 | Accepted by the extension, not tested. |
 

@@ -10,6 +10,8 @@ mod phase4a;
 mod phase4b;
 mod phase5;
 #[cfg(any(windows, target_os = "linux"))]
+mod present_stall;
+#[cfg(any(windows, target_os = "linux"))]
 mod stream;
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -671,6 +673,7 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
     let mut last_pause_check = Instant::now();
     let mut rendered_frames: u64 = 0;
     let mut unpainted = unpainted_monitors(&host);
+    let mut stalls = present_stall::PresentStalls::default();
 
     while !stop.load(Ordering::Acquire) {
         if let Some(secs) = max_seconds
@@ -724,18 +727,26 @@ fn cmd_run_color(args: &[String]) -> Result<(), String> {
                 }
             });
             if let Some(surface) = bundle.surfaces.get(name) {
-                match surface.render_animated_frame(
+                let outcome = surface.render_animated_frame(
                     &bundle.gpu,
                     &bundle.pipeline,
                     elapsed_sec,
                     cursor_norm,
-                ) {
+                );
+                stalls.observe(name, &outcome);
+                match outcome {
                     Ok(()) => {
                         unpainted.remove(name);
                     }
                     Err(err) => eprintln!("Render warning on {name}: {err}"),
                 }
             }
+        }
+        if stalls.recover(&mut host, |name| {
+            bundle.surfaces.remove(name);
+        })? {
+            bundle.sync_with_host(&host)?;
+            unpainted = unpainted_monitors(&host);
         }
         rendered_frames += 1;
 

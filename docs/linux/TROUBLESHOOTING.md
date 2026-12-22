@@ -39,7 +39,7 @@ wrote or fully trust.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| A scene freezes or does not follow after you change the monitor layout (seen on GNOME 51) | Known problem, being fixed. | Press **Reload**, or apply the wallpaper again. |
+| A scene freezes or does not follow after you change the monitor layout | GNOME stopped updating the wallpaper window. The app replaces the window by itself within a few seconds. | If it stays stuck, press **Reload** and report it. |
 | The wallpaper stops updating for a few seconds when you plug in a monitor | frame-rust waits for the new window. It waits at most 5 seconds. | Wait. |
 | The normal GNOME background shows in the Activities overview | Known limit. | None. |
 | Right-clicking the desktop does nothing | Known limit: the wallpaper is where the background received clicks. | Keep Ubuntu's desktop icons on; their menu still works. |

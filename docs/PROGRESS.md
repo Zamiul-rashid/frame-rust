@@ -203,7 +203,7 @@
   - Verified in an isolated headless GNOME 50 shell with scene, video, GIF, image and stream (fake `yt-dlp`, loopback proxy) wallpapers. Real YouTube, Live2D, multiple monitors and a real `.deb` installation were not tested.
 - **Linux port: manager app, GNOME 46-51 and documentation**:
   - The manager window and tray icon run on Linux, with a folder picker, drag and drop, the Displays page with **Arrange displays…**, start at login, global shortcuts (GNOME 48+) and web wallpapers in WebKitGTK. Newer upstream sources (MotionBGs, browse-only Wallsflow) work on Linux.
-  - The GNOME extension declares GNOME 46 to 51. GNOME 50 is the main tested system; GNOME 51 passed in a virtual machine with software rendering, with one open problem (a scene can get stuck after one kind of monitor layout change). Multiple displays were tested with virtual displays only.
+  - The GNOME extension declares GNOME 46 to 51. GNOME 50 is the main tested system; GNOME 51 passed in a virtual machine with software rendering. Multiple displays were tested with virtual displays only.
   - Known limits: no spanning and no application wallpapers.
   - Docs: `docs/linux/USER_GUIDE.md`, `MAKE_WALLPAPERS.md`, `TROUBLESHOOTING.md`, `MANUAL_TESTS.md`.
 
