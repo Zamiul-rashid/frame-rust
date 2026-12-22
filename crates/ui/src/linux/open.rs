@@ -50,6 +50,11 @@ pub(crate) fn open_uri(uri: &str) -> Result<(), String> {
     spawn_reaped("xdg-open", OsStr::new(validate_uri(uri)?))
 }
 
+/// Opens GNOME Settings on its Displays panel.
+pub(crate) fn open_display_settings() -> Result<(), String> {
+    spawn_reaped("gnome-control-center", OsStr::new("display"))
+}
+
 /// Percent-encodes an absolute path, byte for byte, into a `file://` URI.
 fn file_uri(path: &Path) -> String {
     let mut uri = String::from("file://");

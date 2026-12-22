@@ -546,6 +546,9 @@ pub struct UiApp {
     /// When to match the workers to the monitors again after they changed.
     #[cfg(target_os = "linux")]
     monitors_due: Option<Instant>,
+    /// Whether the display map already shows that change while the wallpapers are paused.
+    #[cfg(target_os = "linux")]
+    monitors_shown: bool,
     pending_auto_resume: Option<(u8, Instant)>,
     auto_resume_retries_used: u8,
     running: bool,
@@ -734,6 +737,8 @@ impl UiApp {
             assignments: Default::default(),
             #[cfg(target_os = "linux")]
             monitors_due: None,
+            #[cfg(target_os = "linux")]
+            monitors_shown: false,
             pending_auto_resume: None,
             auto_resume_retries_used: 0,
             running: true,
@@ -1437,8 +1442,16 @@ impl UiApp {
         if crate::linux::monitors::take_change() {
             // The outputs settle shortly after the signal.
             self.monitors_due = Some(Instant::now() + Duration::from_millis(500));
+            self.monitors_shown = false;
         }
-        if self.monitors_due.is_none_or(|due| Instant::now() < due) || self.supervisor.is_paused() {
+        if self.monitors_due.is_none_or(|due| Instant::now() < due) {
+            return;
+        }
+        if self.supervisor.is_paused() {
+            // The workers follow after the pause; the display map updates now.
+            if !std::mem::replace(&mut self.monitors_shown, true) {
+                self.push_state_to_ui(None);
+            }
             return;
         }
         self.monitors_due = None;
@@ -3051,6 +3064,27 @@ impl UiApp {
                     self.push_state_to_ui(Some(UiToast {
                         kind: "error".into(),
                         message: err,
+                    }));
+                }
+            }
+            UiRequest::OpenDisplaySettings => {
+                #[cfg(windows)]
+                let res = Command::new("explorer.exe")
+                    .arg("ms-settings:display")
+                    .spawn()
+                    .map(drop)
+                    .map_err(|e| e.to_string());
+                #[cfg(target_os = "linux")]
+                let res = crate::linux::open::open_display_settings();
+                if let Err(err) = res {
+                    tracing::warn!("could not open the display settings: {err}");
+                    self.push_state_to_ui(Some(UiToast {
+                        kind: "error".into(),
+                        message: self.tr_ui_fmt(
+                            "toast.displaySettingsFailed",
+                            "Could not open the display settings: {error}",
+                            &[("error", err.as_str())],
+                        ),
                     }));
                 }
             }

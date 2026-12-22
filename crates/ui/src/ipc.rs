@@ -33,6 +33,8 @@ pub enum UiRequest {
     },
     /// Re-scan Steam Workshop, WE default presets, and custom directories.
     RefreshLibrary,
+    /// Open the system's display settings, where monitors are arranged.
+    OpenDisplaySettings,
     /// The setup notice's **Enable** button (GNOME Shell extension).
     #[cfg(target_os = "linux")]
     EnableGnomeExtension,
@@ -1332,6 +1334,9 @@ mod tests {
             serde_json::from_str(r#"{"cmd":"setDefaultMonitor","monitor_key":"\\\\.\\DISPLAY1"}"#)
                 .unwrap();
         assert!(matches!(req_mon, UiRequest::SetDefaultMonitor { .. }));
+
+        let arrange: UiRequest = serde_json::from_str(r#"{"cmd":"openDisplaySettings"}"#).unwrap();
+        assert!(matches!(arrange, UiRequest::OpenDisplaySettings));
 
         let lang: UiRequest =
             serde_json::from_str(r#"{"cmd":"setLanguage","language":"zh-CN"}"#).unwrap();
