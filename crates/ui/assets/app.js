@@ -407,14 +407,12 @@
     },
     wallsflow: {
       label: "Wallsflow",
-      placeholderKey: "discover.wallsflow.placeholder",
-      placeholder: "Search free live wallpapers on Wallsflow (e.g. anime, games, space)…",
       loadingKey: "discover.wallsflow.loading",
       loadingText: "Loading Wallsflow live wallpapers…",
       emptyTitleKey: "discover.wallsflow.emptyTitle",
       emptyTitle: "No Wallsflow wallpapers found",
       emptySubKey: "discover.wallsflow.emptySub",
-      emptySub: "Try another keyword or clear the search to browse the latest wallpapers.",
+      emptySub: "Retry, or browse the latest wallpapers on wallsflow.com.",
     },
   };
 
@@ -1181,7 +1179,7 @@
     if (!ext) return;
     ext.loading = true;
     ext.error = null;
-    ext.search = document.getElementById("ws-search-input").value.trim();
+    ext.search = src === "wallsflow" ? "" : document.getElementById("ws-search-input").value.trim();
     if (state.discoverSource === src) {
       renderExternalSource(src);
     }
@@ -1241,8 +1239,8 @@
     const isExt = isExternalDiscoverSource(next);
     const isWh = next === "wallhaven";
 
-    document.getElementById("ws-search-wrap").hidden = isFree;
-    document.getElementById("ws-btn-search").hidden = isFree;
+    document.getElementById("ws-search-wrap").hidden = isFree || next === "wallsflow";
+    document.getElementById("ws-btn-search").hidden = isFree || next === "wallsflow";
     document.getElementById("btn-ws-filters").hidden = !isWs;
     document.getElementById("btn-ws-guide-help").hidden = !isWs;
     document.getElementById("ws-sort").hidden = !isWs;
@@ -1488,6 +1486,10 @@
     } else if (item.installed) {
       subBtn.textContent = t("discover.applyInstalled", "Apply Installed Wallpaper");
       hint.textContent = t("discover.hintSavedLocally", "Saved locally in your Installed library — works offline with zero re-downloading.");
+    } else if (item.source === "wallsflow") {
+      browserBtn.hidden = true;
+      subBtn.textContent = t("discover.wallsflow.open", "Open on Wallsflow");
+      hint.textContent = t("discover.wallsflow.hint", "Wallsflow offers the full video only on its own page. Download it there, then add it with Import.");
     } else {
       subBtn.textContent = t("discover.downloadApply", "Download & Apply");
       hint.textContent = t("discover.hintDownloadsFrom", "Downloads from {source} ({license}).", {
@@ -1572,6 +1574,11 @@
         });
         return;
       }
+    }
+    // Wallsflow has no download for apps to use; its own page has the button.
+    if (item.source === "wallsflow") {
+      post({ cmd: "openExternalUrl", url: item.sourceUrl });
+      return;
     }
     state.downloadingExternalIds.add(item.id);
     state.externalDownloadProgress.set(item.id, {

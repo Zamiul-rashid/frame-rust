@@ -6,7 +6,9 @@
 //! 3. **Wikimedia Commons Loops** (`commons.wikimedia.org/w/api.php`) — CC0 / Public Domain / CC-BY
 //!    looped videos & timelapses with automatic author and license attribution.
 //! 4. **MotionBGs** (`motionbgs.com`) — free 4K animated live wallpapers (MP4), scraped from HTML.
-//! 5. **Wallsflow** (`wallsflow.com`) — free live wallpapers (MP4), scraped from HTML.
+//! 5. **Wallsflow** (`wallsflow.com`) — live wallpaper listing, scraped from HTML. Browse only: the
+//!    `data-video-src` of a card is a short preview, the full file is handed out only on the site's own
+//!    pages, and `robots.txt` disallows its search (`do=search`).
 //!
 //! Downloads are stored cleanly under `%LOCALAPPDATA%\frame-rust\downloads\<source>-<id>\` with a
 //! valid `project.json` + `preview.jpg` so they behave identically to installed wallpapers.
@@ -205,6 +207,9 @@ pub fn download_external_wallpaper_with_progress<F>(
 where
     F: FnMut(ExternalDownloadProgress),
 {
+    if item.source == "wallsflow" {
+        return Err("Wallsflow wallpapers are downloaded on wallsflow.com".to_string());
+    }
     let slug = sanitize_folder_slug(&item.id);
     if slug.is_empty() {
         return Err("Invalid external wallpaper identifier".to_string());
@@ -956,23 +961,8 @@ fn fetch_wallsflow_page(
     installed_ids: &BTreeSet<String>,
 ) -> Result<ExternalSourcePageResult, String> {
     let page = query.page.max(1);
-    let search = query.search.trim();
 
-    if !search.is_empty() {
-        if page > 1 {
-            return Err("Wallsflow search pagination requires a Wallsflow account".to_string());
-        }
-        let path = format!(
-            "/index.php?do=search&subaction=search&story={}",
-            url_encode_component(search)
-        );
-        let html = String::from_utf8_lossy(&http_get_bytes(WALLSFLOW_HOST, &path, MAX_JSON_BYTES)?)
-            .into_owned();
-        return parse_wallsflow_html(&html, installed_ids, 1, 1);
-    }
-
-    // Category browsing paginates anonymously (`/live-wallpapers/page/N/`),
-    // unlike search, which asks for a login beyond page 1.
+    // Category browsing paginates anonymously (`/live-wallpapers/page/N/`).
     let listing = "/live-wallpapers/";
     let first_html =
         String::from_utf8_lossy(&http_get_bytes(WALLSFLOW_HOST, listing, MAX_JSON_BYTES)?)
@@ -1006,15 +996,19 @@ fn parse_wallsflow_html(
         let block = &html[start..end];
         cursor = end;
 
-        let Some(video_url) = html_attr(block, "data-video-src") else {
-            continue;
-        };
-        if !seen.insert(video_url.clone()) {
+        // Live wallpaper cards only.
+        if html_attr(block, "data-video-src").is_none() {
             continue;
         }
         let Some(source_url) = html_attr(block, "href") else {
             continue;
         };
+        if !(source_url.starts_with("https://wallsflow.com/")
+            || source_url.starts_with("https://www.wallsflow.com/"))
+            || !seen.insert(source_url.clone())
+        {
+            continue;
+        }
         let title = if let Some(h) = block.find("<h2") {
             block[h..]
                 .find("</h2>")
@@ -1038,7 +1032,8 @@ fn parse_wallsflow_html(
             title,
             description: "Free live wallpaper from Wallsflow.".to_string(),
             preview_url,
-            download_url: video_url,
+            // Nothing to fetch: the UI opens `source_url` instead.
+            download_url: String::new(),
             source_url,
             author: "Wallsflow Community".to_string(),
             license: "Personal Use (Wallsflow)".to_string(),
@@ -1609,7 +1604,6 @@ pub fn validate_allowed_download_url(url: &str) -> Result<(), String> {
             | "wallsflow.com"
             | "www.wallsflow.com"
             | "cloud.wallsflow.com"
-            | "play.wallsflow.com"
     );
     if !allowed {
         return Err(format!("Untrusted download host `{host}` blocked"));
@@ -1763,10 +1757,6 @@ mod tests {
         );
         assert!(validate_allowed_download_url("https://motionbgs.com/dl/4k/128").is_ok());
         assert!(
-            validate_allowed_download_url("https://play.wallsflow.com/files/2025-06/loop.mp4")
-                .is_ok()
-        );
-        assert!(
             validate_allowed_download_url("https://cloud.wallsflow.com/posts/thumb.webp").is_ok()
         );
         assert!(validate_allowed_download_url("http://w.wallhaven.cc/full/9d/a.jpg").is_err());
@@ -1821,10 +1811,9 @@ mod tests {
             item.preview_url,
             "https://cloud.wallsflow.com/posts/2026-11/thumbs/demo.webp"
         );
-        assert_eq!(
-            item.download_url,
-            "https://play.wallsflow.com/files/2026-11/demo.mp4"
-        );
+        // The card's `data-video-src` is a preview clip and must not become the download.
+        assert!(item.download_url.is_empty());
+        assert!(download_external_wallpaper(item).is_err());
         assert_eq!(
             item.source_url,
             "https://wallsflow.com/live-wallpapers/space/1825-demo-wallpaper.html"
