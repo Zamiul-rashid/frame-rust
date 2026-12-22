@@ -1329,7 +1329,7 @@
           totalPages: Math.min(ext.totalPages, 999),
           total: formatCount(ext.totalCount),
         })
-        : ext.totalPages > 1
+        : ext.totalPages > 1 && src !== "motionbgs"
           ? t("common.pageOf", "Page {page} / {totalPages}", {
             page: ext.page,
             totalPages: Math.min(ext.totalPages, 999),

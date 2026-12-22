@@ -865,7 +865,7 @@ fn fetch_motionbgs_page(
         let Some(base) = base else {
             return Ok(empty_external_page("motionbgs", page));
         };
-        let path = format!("{base}{page}/");
+        let path = page_path(&base, page);
         html = String::from_utf8_lossy(&http_get_bytes(MOTIONBGS_HOST, &path, MAX_JSON_BYTES)?)
             .into_owned();
         total_pages = total_pages.max(pagination_max_page(&html, &base));
@@ -1216,25 +1216,45 @@ fn href_path(href: &str) -> String {
     href.to_string()
 }
 
-/// Derives the pagination prefix (`/`, `/tag:anime/`, `/live-wallpapers/page/`)
-/// from the first page-2 link on a listing page.
+/// Derives the pagination prefix (`/`, `/tag:anime/`, `/live-wallpapers/page/`, or
+/// `/search?q=ocean&page=` for MotionBGs searches) from the first page-2 link on a listing page.
 fn pagination_base(html: &str) -> Option<String> {
     for href in anchor_href_paths(html) {
         if let Some(base) = href.strip_suffix("/2/") {
             return Some(format!("{base}/"));
         }
+        if let Some(base) = href.strip_suffix("page=2") {
+            return Some(format!("{base}page="));
+        }
     }
     None
+}
+
+/// Path of page `page` under a [`pagination_base`] prefix.
+fn page_path(base: &str, page: u32) -> String {
+    if base.ends_with('=') {
+        format!("{base}{page}")
+    } else {
+        format!("{base}{page}/")
+    }
 }
 
 /// Highest page number linked under `base`.
 fn pagination_max_page(html: &str, base: &str) -> u32 {
     let mut max = 1;
     for href in anchor_href_paths(html) {
-        if let Some(rest) = href.strip_prefix(base)
-            && let Some(digits) = rest.strip_suffix('/')
-            && !digits.is_empty()
-            && digits.chars().all(|c| c.is_ascii_digit())
+        let Some(rest) = href.strip_prefix(base) else {
+            continue;
+        };
+        let digits = if base.ends_with('=') {
+            rest
+        } else {
+            let Some(digits) = rest.strip_suffix('/') else {
+                continue;
+            };
+            digits
+        };
+        if digits.chars().all(|c| c.is_ascii_digit())
             && let Ok(n) = digits.parse::<u32>()
         {
             max = max.max(n);
@@ -1823,6 +1843,16 @@ mod tests {
         assert_eq!(pagination_base(html).as_deref(), Some("/tag:naruto-art/"));
         assert_eq!(pagination_max_page(html, "/tag:naruto-art/"), 7);
         assert_eq!(pagination_max_page(html, "/live-wallpapers/page/"), 147);
+    }
+
+    #[test]
+    fn follows_motionbgs_search_pagination() {
+        let html = r#"<section class=pag><a href=/search?q=ocean&page=2> Next </a></section>"#;
+        let base = pagination_base(html).unwrap();
+        assert_eq!(base, "/search?q=ocean&page=");
+        assert_eq!(pagination_max_page(html, &base), 2);
+        assert_eq!(page_path(&base, 3), "/search?q=ocean&page=3");
+        assert_eq!(page_path("/tag:anime/", 3), "/tag:anime/3/");
     }
 
     #[test]
