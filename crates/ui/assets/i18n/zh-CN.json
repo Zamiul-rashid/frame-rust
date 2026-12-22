@@ -588,6 +588,7 @@
   "linux.toast.autostartDisabled": "已关闭登录时启动",
   "settings.allowWebRedirects": "允许网页壁纸打开网站",
   "settings.allowWebRedirectsDesc": "关闭更安全。仅当壁纸需要从 https 网站加载时才开启。",
+  "linux.drop.subtitle": "支持 MP4、MKV、WebM、GIF、PNG、JPG、HTML 及壁纸项目文件夹",
   "linux.header.importTitle": "添加本地视频、图片、网页、场景或 Live2D (.model3.json) 壁纸",
   "setup.enable": "启用",
   "setup.notInstalled": "显示壁纸需要 frame-rust GNOME 扩展。请安装 frame-rust 软件包（或扩展文件），然后注销并重新登录。",

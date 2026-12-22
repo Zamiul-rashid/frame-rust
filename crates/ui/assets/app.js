@@ -92,6 +92,7 @@
 
   // English wording that differs on Linux. Other languages use `linux.<key>` catalog entries.
   const LINUX_TEXT_EN = {
+    "drop.subtitle": "Supports MP4, MKV, WebM, GIF, PNG, JPG, HTML, and wallpaper project folders",
     "header.importTitle": "Add local video, image, web, scene, or Live2D (.model3.json) wallpapers",
     "inspector.openFolderTitle": "Open in File Manager",
     "settings.startWindows": "Start at login",
