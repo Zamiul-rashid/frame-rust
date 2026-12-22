@@ -748,7 +748,11 @@
   };
 
   window.__frameReceiveStatus = function (status) {
+    const pills = () => JSON.stringify([state.status.playingPaths, state.status.paused]);
+    const before = pills();
     state.status = status || state.status;
+    // A worker that died takes "Playing" off its card.
+    if (pills() !== before) renderGrid();
     renderTopLiveStatus();
     renderStatusbar();
     recordStreamNetworkTelemetry(state.status);
@@ -2207,7 +2211,7 @@
     Live2D: '<circle cx="8" cy="5.4" r="2.9"/><path d="M2.8 14C3.4 11 5.4 9.8 8 9.8C10.6 9.8 12.6 11 13.2 14"/>',
   }).map(([type, body]) => [type, `<svg width="26" height="26" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`]));
 
-  function syncWallpaperCard(card, wp, activeNorm) {
+  function syncWallpaperCard(card, wp) {
     card._wpData = wp;
     const { mediaSlot, favBtn, liveDot, titleEl } = card._refs;
     card.classList.toggle("is-selected", wp.key === state.selectedKey);
@@ -2262,8 +2266,8 @@
       : t("inspector.addFavorite", "Add to Favorites");
 
     // Each display can run its own wallpaper; `activePath` names only one of them.
-    const isLive = state.status.state !== "stopped" && Boolean(wp.normKey) && (wp.normKey === activeNorm
-      || state.monitors.some((m) => normPath(m.assignedPath) === wp.normKey));
+    // Only a wallpaper with a live worker plays: an assigned one may have failed.
+    const isLive = Boolean(wp.normKey) && (state.status.playingPaths || []).some((p) => normPath(p) === wp.normKey);
     liveDot.className = "card-live-dot" + (state.status.paused ? " is-paused" : "");
     liveDot.parentElement.hidden = !isLive;
     liveDot.nextElementSibling.textContent = state.status.paused
@@ -2280,7 +2284,6 @@
     const emptyTitle = document.getElementById("empty-title");
     const emptySub = document.getElementById("empty-sub");
     const items = getFilteredLibrary();
-    const activeNorm = normPath(state.status.activePath);
 
     grid.className = `wallpaper-grid is-${state.density}`;
     empty.hidden = items.length > 0;
@@ -2326,7 +2329,7 @@
         card = createWallpaperCard(wp);
         libraryCardCache.set(wp.key, card);
       }
-      syncWallpaperCard(card, wp, activeNorm);
+      syncWallpaperCard(card, wp);
       if (card === cursor) {
         cursor = cursor.nextElementSibling;
       } else {

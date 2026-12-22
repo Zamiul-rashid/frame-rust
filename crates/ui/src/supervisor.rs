@@ -55,6 +55,8 @@ pub struct SupervisorStatus {
     pub state: String,
     /// Primary active wallpaper path (or first running monitor's wallpaper).
     pub active_path: Option<String>,
+    /// Wallpapers that have a live worker now; an assigned one whose worker failed is not here.
+    pub playing_paths: Vec<String>,
     /// Human-readable title of the active wallpaper(s).
     pub active_title: Option<String>,
     /// Number of active independent wallpaper workers.
@@ -893,6 +895,12 @@ impl WallpaperSupervisor {
         SupervisorStatus {
             state: state.to_string(),
             active_path: first.map(|s| s.wallpaper_path.to_string_lossy().into_owned()),
+            playing_paths: self
+                .workers
+                .values()
+                .filter(|s| s.child.is_some())
+                .map(|s| s.wallpaper_path.to_string_lossy().into_owned())
+                .collect(),
             active_title,
             worker_count: running_count,
             pid: first.and_then(|s| s.child.as_ref().map(Child::id)),
@@ -1261,6 +1269,30 @@ mod tests {
             });
         }
         sup
+    }
+
+    #[test]
+    fn only_wallpapers_with_a_live_worker_count_as_playing() {
+        let mut sup = WallpaperSupervisor::new();
+        for (key, child) in [("one", Some(idle_child())), ("two", None)] {
+            sup.workers.insert(
+                key.to_string(),
+                WorkerSlot {
+                    monitor_key: key.to_string(),
+                    wallpaper_path: PathBuf::from(key),
+                    title: String::new(),
+                    child,
+                    telemetry: Arc::new(Mutex::new(None)),
+                    quiet: false,
+                },
+            );
+        }
+        sup.last_error = Some("two failed".to_string());
+
+        let status = sup.status(&AppSettings::default());
+
+        assert_eq!(status.playing_paths, ["one"]);
+        sup.stop();
     }
 
     fn retiring_keys(sup: &WallpaperSupervisor) -> Vec<&str> {
