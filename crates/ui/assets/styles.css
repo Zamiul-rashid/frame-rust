@@ -930,8 +930,8 @@ html, body {
 .monitor-rect.is-primary { border-color: var(--accent); }
 .monitor-rect img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.45; }
 .monitor-rect-info { position: relative; padding: 8px 10px; background: linear-gradient(to top, rgba(14, 16, 20, 0.9), transparent); }
-.monitor-rect-label { font-size: 13px; font-weight: 600; }
-.monitor-rect-res { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); }
+.monitor-rect-label { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.monitor-rect-res { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .displays-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
 .display-info-card { background: var(--card-fill); border: 1px solid var(--stroke-card); border-radius: 6px; padding: 13px 15px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .display-info-head { display: flex; align-items: center; justify-content: space-between; }

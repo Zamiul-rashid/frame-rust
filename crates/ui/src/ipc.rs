@@ -434,10 +434,14 @@ pub struct UiMonitorItem {
     pub label: String,
     /// Primary display flag.
     pub is_primary: bool,
-    /// Virtual desktop left X coordinate.
+    /// Virtual desktop left X coordinate (logical on Linux).
     pub x: i32,
-    /// Virtual desktop top Y coordinate.
+    /// Virtual desktop top Y coordinate (logical on Linux).
     pub y: i32,
+    /// Width in the same coordinates as `x`, for drawing the display map.
+    pub map_width: u32,
+    /// Height in the same coordinates as `y`.
+    pub map_height: u32,
     /// Physical width in pixels.
     pub width: u32,
     /// Physical height in pixels.
@@ -1134,6 +1138,33 @@ fn property_to_ui(key: &str, prop: &ProjectProperty) -> Option<UiPropertyItem> {
     })
 }
 
+/// Left, top, width and height of a monitor in the one coordinate space that all monitors
+/// share: virtual screen pixels on Windows.
+#[cfg(not(target_os = "linux"))]
+fn desktop_rect(m: &MonitorInfo) -> (i32, i32, u32, u32) {
+    (
+        m.bounds.left,
+        m.bounds.top,
+        m.bounds.width(),
+        m.bounds.height(),
+    )
+}
+
+/// Left, top, width and height of a monitor in the desktop's logical coordinates, as GNOME
+/// reports them. On Linux [`MonitorInfo::bounds`] is the logical rectangle times the monitor's
+/// own scale, so bounds of differently scaled monitors do not share a coordinate space.
+#[cfg(target_os = "linux")]
+fn desktop_rect(m: &MonitorInfo) -> (i32, i32, u32, u32) {
+    let to_logical = 96.0 / f64::from(m.dpi_x.max(48));
+    let scaled = |v: f64| (v * to_logical).round();
+    (
+        scaled(f64::from(m.bounds.left)) as i32,
+        scaled(f64::from(m.bounds.top)) as i32,
+        scaled(f64::from(m.bounds.width())) as u32,
+        scaled(f64::from(m.bounds.height())) as u32,
+    )
+}
+
 /// Converts enumerated [`MonitorInfo`] structs into UI DTOs with saved assignments.
 #[must_use]
 pub fn build_monitor_items(monitors: &[MonitorInfo], settings: &AppSettings) -> Vec<UiMonitorItem> {
@@ -1146,6 +1177,7 @@ pub fn build_monitor_items(monitors: &[MonitorInfo], settings: &AppSettings) -> 
                 .map(|a| a.wallpaper_path.to_string_lossy().into_owned());
             let dpi_percent = ((m.dpi_x as f32 / 96.0) * 100.0).round().max(50.0) as u32;
             let number = (idx + 1).to_string();
+            let (x, y, map_width, map_height) = desktop_rect(m);
             UiMonitorItem {
                 device_name: m.device_name.clone(),
                 label: crate::i18n::tr_fmt(
@@ -1155,8 +1187,10 @@ pub fn build_monitor_items(monitors: &[MonitorInfo], settings: &AppSettings) -> 
                     &[("number", number.as_str())],
                 ),
                 is_primary: m.is_primary,
-                x: m.bounds.left,
-                y: m.bounds.top,
+                x,
+                y,
+                map_width,
+                map_height,
                 width: m.bounds.width(),
                 height: m.bounds.height(),
                 dpi_percent,
@@ -1407,5 +1441,57 @@ mod tests {
         assert!(!is_managed_deletable_path(Path::new(
             r"C:\Program Files (x86)\Steam\steamapps\workshop\content\431960"
         )));
+    }
+
+    /// A monitor as `frame-desktop-host` reports it on Linux: each logical edge times its own
+    /// scale.
+    #[cfg(target_os = "linux")]
+    fn scaled_monitor(name: &str, bounds: (i32, i32, i32, i32), dpi: u32) -> MonitorInfo {
+        let bounds = frame_desktop_host::PixelRect::new(bounds.0, bounds.1, bounds.2, bounds.3);
+        MonitorInfo {
+            device_name: name.to_string(),
+            handle: 0,
+            bounds,
+            work_area: bounds,
+            dpi_x: dpi,
+            dpi_y: dpi,
+            is_primary: false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mixed_scales_are_mapped_where_the_desktop_puts_them() {
+        // eDP-1 1920x1200 at 125%, HDMI-1 at 100%, DP-1 rotated at 100%.
+        let laptop = [
+            scaled_monitor("eDP-1", (0, 859, 1920, 2059), 120),
+            scaled_monitor("HDMI-1", (1536, 687, 3456, 1767), 96),
+            scaled_monitor("DP-1", (3456, 0, 4536, 1920), 96),
+        ];
+        assert_eq!(
+            laptop.each_ref().map(desktop_rect),
+            [
+                (0, 687, 1536, 960),
+                (1536, 687, 1920, 1080),
+                (3456, 0, 1080, 1920)
+            ]
+        );
+        // 2880x1800 at 200%, 1920x1080 at 100%, rotated 3840x2160 at 150%.
+        let hidpi = [
+            scaled_monitor("eDP-1", (0, 360, 2880, 2160), 192),
+            scaled_monitor("HDMI-1", (1440, 0, 3360, 1080), 96),
+            scaled_monitor("DP-1", (5040, 0, 7200, 3840), 144),
+        ];
+        assert_eq!(
+            hidpi.each_ref().map(desktop_rect),
+            [
+                (0, 180, 1440, 900),
+                (1440, 0, 1920, 1080),
+                (3360, 0, 1440, 2560)
+            ]
+        );
+        let items = build_monitor_items(&laptop, &AppSettings::default());
+        assert_eq!((items[0].x, items[0].y), (0, 687));
+        assert_eq!((items[0].width, items[0].height), (1920, 1200));
     }
 }
