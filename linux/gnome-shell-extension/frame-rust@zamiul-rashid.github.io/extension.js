@@ -577,6 +577,8 @@ export default class FrameRustWallpaper extends Extension {
         entry.ids.push(w.connect('notify::title', check));
         entry.ids.push(w.connect('notify::wm-class', check));
         entry.ids.push(w.connect('shown', check));
+        if (hasSignal(w, 'configure'))
+            entry.ids.push(w.connect('configure', (_w, config) => this._configure(w, config)));
         entry.ids.push(w.connect('unmanaged', () => this._forget(w)));
         for (const signal of STATE_WINDOW_SIGNALS)
             entry.ids.push(w.connect(signal, () => this._scheduleState()));
@@ -624,9 +626,32 @@ export default class FrameRustWallpaper extends Extension {
         return Main.layoutManager.monitors[index];
     }
 
+    // Mutter 49+: put a new wallpaper window on its monitor with its initial configuration, so
+    // that it is never shown anywhere else.
+    _configure(w, config) {
+        this._check(w);
+        if (!this._isAdopted(w) || !config.get_is_initial())
+            return;
+        const m = this._monitorRect(w);
+        if (!m)
+            return;
+        config.set_position(m.x, m.y);
+        config.set_size(m.width, m.height);
+    }
+
     _adopt(w) {
         const actor = w.get_compositor_private();
         const st = {w, actor, origParent: actor.get_parent(), ids: [], desktopType: this._useDesktopType};
+        // A new window on Mutter 49+ must not be moved before it is shown: GNOME 51 warns
+        // (`priv->is_ready`) and then warns on every later move. Older versions have no
+        // `configure` signal and place it at once. A window with a size is past that point.
+        st.ready = !hasSignal(w, 'configure') || w.get_frame_rect().width > 0;
+        if (!st.ready) {
+            st.ids.push(w.connect('shown', () => {
+                st.ready = true;
+                this._place(st);
+            }));
+        }
 
         if (st.desktopType) {
             w.set_type(Meta.WindowType.DESKTOP);
@@ -664,6 +689,8 @@ export default class FrameRustWallpaper extends Extension {
     }
 
     _place(st) {
+        if (!st.ready)
+            return;
         const m = this._monitorRect(st.w);
         if (!m)
             return;
