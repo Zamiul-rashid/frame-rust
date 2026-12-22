@@ -124,6 +124,14 @@ impl Default for VideoPlayerConfig {
     }
 }
 
+/// The mpv property counting frames the video output dropped.
+#[cfg(windows)]
+const DROPPED_FRAMES_PROPERTY: &str = "vo-drop-frame-count";
+/// The mpv property counting frames the video output dropped; mpv 0.41 no longer has the older
+/// name `vo-drop-frame-count`.
+#[cfg(not(windows))]
+const DROPPED_FRAMES_PROPERTY: &str = "frame-drop-count";
+
 /// Live runtime telemetry reported by `libmpv` (used by benchmarks and diagnostics).
 #[derive(Debug, Clone, Default)]
 pub struct VideoPlaybackStats {
@@ -558,7 +566,7 @@ impl VideoPlayer {
             video_width: self.handle.get_property_i64("video-params/w"),
             video_height: self.handle.get_property_i64("video-params/h"),
             estimated_fps: self.handle.get_property_f64("estimated-vf-fps"),
-            dropped_frames: self.handle.get_property_i64("vo-drop-frame-count"),
+            dropped_frames: self.handle.get_property_i64(DROPPED_FRAMES_PROPERTY),
             cache_speed_bps: self.handle.get_property_i64("cache-speed"),
             cache_duration_secs: self.handle.get_property_f64("demuxer-cache-duration"),
             video_bitrate_bps: self.handle.get_property_f64("video-bitrate"),
@@ -585,6 +593,24 @@ mod tests {
         assert!(opts.contains(&("gpu-api", "d3d11")));
         assert!(opts.contains(&("hwdec", "d3d11va")));
         assert!(opts.contains(&("d3d11va-zero-copy", "yes")));
+    }
+
+    /// Needs `libmpv`. An unknown name reads as `None`, which shows as "no frames dropped".
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_libmpv_has_the_dropped_frames_property() {
+        let Ok(lib) = MpvLibrary::load(None) else {
+            eprintln!("SKIPPED: libmpv is not installed");
+            return;
+        };
+        let handle = lib.create_handle().unwrap();
+        handle.initialize().unwrap();
+        let properties = handle.get_property_string("property-list").unwrap();
+        assert!(
+            properties
+                .split(',')
+                .any(|name| name == DROPPED_FRAMES_PROPERTY)
+        );
     }
 
     #[cfg(target_os = "linux")]
