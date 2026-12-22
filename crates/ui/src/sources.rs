@@ -944,7 +944,7 @@ fn parse_motionbgs_html(
             id,
             source: "motionbgs".to_string(),
             title,
-            description: "Free animated live wallpaper from MotionBGs.".to_string(),
+            description: "Animated live wallpaper from MotionBGs. It belongs to its creator and may not be free to reuse.".to_string(),
             preview_url,
             download_url: source_url.clone(),
             source_url,
@@ -1046,7 +1046,7 @@ fn parse_wallsflow_html(
             id,
             source: "wallsflow".to_string(),
             title,
-            description: "Free live wallpaper from Wallsflow.".to_string(),
+            description: "Live wallpaper from Wallsflow. It belongs to its creator and may not be free to reuse.".to_string(),
             preview_url,
             // Nothing to fetch: the UI opens `source_url` instead.
             download_url: String::new(),

@@ -396,6 +396,8 @@
     },
     motionbgs: {
       label: "MotionBGs",
+      noteKey: "discover.motionbgs.note",
+      note: "Animated live wallpaper from MotionBGs. It belongs to its creator and may not be free to reuse.",
       placeholderKey: "discover.motionbgs.placeholder",
       placeholder: "Search free 4K live wallpapers on MotionBGs (e.g. anime, nature, cyberpunk)…",
       loadingKey: "discover.motionbgs.loading",
@@ -407,6 +409,8 @@
     },
     wallsflow: {
       label: "Wallsflow",
+      noteKey: "discover.wallsflow.note",
+      note: "Live wallpaper from Wallsflow. It belongs to its creator and may not be free to reuse.",
       loadingKey: "discover.wallsflow.loading",
       loadingText: "Loading Wallsflow live wallpapers…",
       emptyTitleKey: "discover.wallsflow.emptyTitle",
@@ -1453,7 +1457,9 @@
       item.fileSizeBytes > 0 ? formatBytes(item.fileSizeBytes) : (item.license || t("common.free", "Free"));
     document.getElementById("ws-insp-subs").textContent =
       item.installed ? t("common.downloaded", "Downloaded") : (item.license || t("common.free", "Free"));
-    document.getElementById("ws-insp-desc").textContent = item.description || "";
+    document.getElementById("ws-insp-desc").textContent = meta.noteKey
+      ? t(meta.noteKey, meta.note)
+      : item.description || "";
     document.getElementById("ws-insp-id").textContent =
       `${item.author || meta.label} · ${item.license || t("common.open", "Open")} · ${t("common.idValue", "ID: {id}", { id: item.id })}`;
 
