@@ -56,6 +56,16 @@ const TUNING_OPTIONS: [(&str, &str); 23] = [
 const BACKEND_OPTIONS: [(&str, &str); 3] =
     [("vo", "libmpv"), ("dither-depth", "no"), ("hwdec", "no")];
 
+/// Most frame threads of a software decoder. mpv would use one per core up to 16, and every
+/// thread holds frames: a 4K HEVC player took 612 MiB with 16 and 339 MiB with 6, which still
+/// decodes it at about 180 frames a second on an i7-12650H.
+const MAX_DECODER_THREADS: usize = 6;
+
+/// The `vd-lavc-threads` value on a machine with `cores` logical processors.
+fn decoder_threads(cores: usize) -> String {
+    cores.clamp(1, MAX_DECODER_THREADS).to_string()
+}
+
 /// The `ao` list. Neither mpv's `pipewire` output nor ALSA's default PCM on a PipeWire system is
 /// safe without a server: `libpipewire` can then deadlock in `pw_thread_loop_stop` while it
 /// gives up, hanging the player. With `pipewire-pulse` installed only `pulse`, which fails
@@ -115,6 +125,10 @@ fn configure(handle: &MpvHandle, config: &VideoPlayerConfig) -> Result<()> {
         if let Err(err) = handle.set_option_string(opt, val) {
             tracing::debug!(option = opt, value = val, error = %err, "optional mpv tuning skipped");
         }
+    }
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    if let Err(error) = handle.set_option_string("vd-lavc-threads", &decoder_threads(cores)) {
+        tracing::debug!(%error, "keeping mpv's decoder thread count");
     }
     if config.stream_mode {
         crate::stream_options::apply(handle, config.stream_include_audio)?;
@@ -240,6 +254,12 @@ mod tests {
     fn backend_options_select_the_render_api_vo_and_defer_hwdec() {
         assert!(BACKEND_OPTIONS.contains(&("vo", "libmpv")));
         assert!(BACKEND_OPTIONS.contains(&("hwdec", "no")));
+    }
+
+    #[test]
+    fn decoder_threads_follow_the_cores_up_to_the_cap() {
+        assert_eq!(decoder_threads(2), "2");
+        assert_eq!(decoder_threads(16), "6");
     }
 
     #[test]
