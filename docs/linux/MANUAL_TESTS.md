@@ -78,6 +78,8 @@ Tests that need a compositor run in a private headless GNOME Shell. See the head
 | Application rules | Pause, keep running, mute |
 | Hybrid laptop, video wallpaper, VA-API driver installed | `hwdec` is `vaapi`; `nvidia-smi` does not list `frame-tools` |
 | Hybrid laptop without the VA-API driver | `hwdec` is `no`, one warning names the package; NVIDIA unused |
+| Hybrid laptop, scene or Live2D wallpaper, low power | `frame-tools` holds no `/dev/nvidia*` handle |
+| Video, web and stream on several displays, sound on; maximize a window on the audible one | One audible display; the sound moves to a display that still plays |
 | NVIDIA-only system, or high performance mode | `hwdec` is `nvdec` or `nvdec-copy` |
 | Sound; same wallpaper on two displays; mute when another app plays | One sound source; no self-mute |
 | Rotation with and without a playlist | Changes at the chosen interval |

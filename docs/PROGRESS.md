@@ -208,6 +208,7 @@
   - Docs: `docs/linux/USER_GUIDE.md`, `MAKE_WALLPAPERS.md`, `TROUBLESHOOTING.md`, `MANUAL_TESTS.md`.
 - **Linux port: video decoding on the rendering GPU**:
   - Intel and AMD use VA-API only, so a hybrid laptop's NVIDIA GPU is not opened; NVDEC stays for NVIDIA-rendered wallpapers and high performance mode. CPU decoding logs one warning naming the driver package and uses at most 6 threads. The `.deb` recommends the VA-API drivers.
+  - A video, web or stream wallpaper on several displays plays sound from one of them (also a Windows change). Scene and Live2D wallpapers in low power mode no longer open the NVIDIA GPU. The dropped-frame count is read again.
   - Checked on an i7-12650H + RTX 3050 Ti laptop, Ubuntu 26.04, headless GNOME, with the Intel driver unpacked locally. Not run: AMD hardware, an NVIDIA-only system, real monitors.
 
 ## Next Up
