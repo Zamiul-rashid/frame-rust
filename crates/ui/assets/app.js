@@ -2111,8 +2111,13 @@
 
     grid.className = `wallpaper-grid is-${state.density}`;
     empty.hidden = items.length > 0;
+    // A library with nothing in it offers the folder picker instead of filter advice.
+    document.getElementById("btn-empty-add").hidden = state.library.length > 0;
     if (items.length === 0) {
-      if (state.view === "favorites") {
+      if (state.library.length === 0) {
+        emptyTitle.textContent = t("library.firstTitle", "Your library is empty");
+        emptySub.textContent = t("library.firstSub", "Pick a folder, look through it, and add the wallpapers you like. Your files stay where they are.");
+      } else if (state.view === "favorites") {
         emptyTitle.textContent = t("library.noFavoritesTitle", "No favorite wallpapers yet");
         emptySub.textContent = t("library.noFavoritesSub", "Hover any wallpaper tile and click the star icon to pin favorites.");
       } else {

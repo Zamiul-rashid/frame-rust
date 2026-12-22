@@ -510,5 +510,6 @@
       toggleButton.setAttribute("aria-expanded", "false");
       post({ op: "choose" });
     });
+    document.getElementById("btn-empty-add").addEventListener("click", () => post({ op: "choose" }));
   });
 })();

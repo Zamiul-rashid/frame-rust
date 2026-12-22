@@ -116,6 +116,7 @@
 .picker-note { font-size: 12px; color: var(--status-paused); }
 .picker-tick-btn { align-self: flex-start; }
 .picker-status { flex: 1 1 240px; font-size: 12px; color: var(--text-secondary); }
+.btn-empty-add { margin-top: 14px; }
 
 @media (max-width: 760px) {
   .picker-overlay { padding: 8px; }
