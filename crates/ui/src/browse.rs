@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use frame_scene::{
-    AppSettings, VIDEO_EXTENSIONS, WallpaperLibraryEntry, WallpaperSource, WallpaperType,
-    is_single_wallpaper_project_dir, normalize_wallpaper_key,
+    AppSettings, VIDEO_EXTENSIONS, WallpaperLibraryEntry, WallpaperProject, WallpaperSource,
+    WallpaperType, is_single_wallpaper_project_dir, normalize_wallpaper_key,
 };
 use serde::{Deserialize, Serialize};
 use wry::http::{Response, StatusCode, header};
@@ -57,8 +57,6 @@ pub enum ItemKind {
     Web,
     /// Live2D model.
     Live2D,
-    /// Windows application project.
-    Application,
 }
 
 /// One thing the user can tick.
@@ -159,7 +157,6 @@ fn file_item(path: &Path, root: &Path, folder: &str) -> Option<FoundItem> {
     let kind = match extension(path).as_str() {
         "gif" => ItemKind::Gif,
         "html" | "htm" => ItemKind::Web,
-        "exe" => ItemKind::Application,
         "pkg" => ItemKind::Scene,
         _ if name.to_ascii_lowercase().ends_with(".model3.json") => ItemKind::Live2D,
         _ if is_video(path) => ItemKind::Video,
@@ -182,14 +179,29 @@ fn file_item(path: &Path, root: &Path, folder: &str) -> Option<FoundItem> {
     })
 }
 
-/// The single item for a wallpaper project folder.
-fn project_item(dir: &Path, root: &Path, folder: &str) -> FoundItem {
+/// Whether playing the folder `dir` could start a program, judged the way the worker reads
+/// it. Presets count: what they launch is named elsewhere.
+fn runs_a_program(dir: &Path) -> bool {
+    WallpaperProject::load_or_infer_from_dir(dir).is_some_and(|project| {
+        // Windows ignores trailing dots and spaces in a file name.
+        let file = project.file.trim_end_matches(['.', ' ']);
+        matches!(
+            project.wallpaper_type(),
+            WallpaperType::Application | WallpaperType::Preset
+        ) || extension(Path::new(file)) == "exe"
+    })
+}
+
+/// The single item for a wallpaper project folder; `None` for one that runs a program.
+fn project_item(dir: &Path, root: &Path, folder: &str) -> Option<FoundItem> {
+    if runs_a_program(dir) {
+        return None;
+    }
     let entry = WallpaperLibraryEntry::from_dir(dir, WallpaperSource::CustomFolder).ok();
     let kind = match entry.as_ref().map(|e| &e.wallpaper_type) {
         Some(WallpaperType::Video) => ItemKind::Video,
         Some(WallpaperType::Web) => ItemKind::Web,
         Some(WallpaperType::Live2D) => ItemKind::Live2D,
-        Some(WallpaperType::Application) => ItemKind::Application,
         Some(_) => ItemKind::Scene,
         None if dir.join("index.html").is_file() || dir.join("index.htm").is_file() => {
             ItemKind::Web
@@ -227,7 +239,7 @@ fn project_item(dir: &Path, root: &Path, folder: &str) -> FoundItem {
         .map(|e| e.project.title.trim().to_string())
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| file_name(dir));
-    FoundItem {
+    Some(FoundItem {
         path: dir.to_path_buf(),
         root: root.to_path_buf(),
         title,
@@ -235,7 +247,7 @@ fn project_item(dir: &Path, root: &Path, folder: &str) -> FoundItem {
         kind,
         preview,
         media,
-    }
+    })
 }
 
 /// Whether the chosen folder itself is one wallpaper. A stray `index.html` or `scene.json`
@@ -305,7 +317,9 @@ impl<F: FnMut(usize)> Walk<'_, F> {
         if is_project {
             let parent = dir.parent().filter(|_| depth > 0);
             let folder = parent.map(&relative).unwrap_or_default();
-            self.push(project_item(dir, root, &folder));
+            if let Some(item) = project_item(dir, root, &folder) {
+                self.push(item);
+            }
             return;
         }
         let Ok(entries) = fs::read_dir(dir) else {
@@ -449,6 +463,15 @@ pub fn in_library(keys: &HashSet<String>, path: &Path) -> bool {
             .is_ok_and(|real| keys.contains(&normalize_wallpaper_key(&real)))
 }
 
+/// Whether `path` is something the picker lists, so never a program or a stray file.
+fn is_listable(path: &Path) -> bool {
+    if path.is_dir() {
+        !runs_a_program(path)
+    } else {
+        file_item(path, path, "").is_some()
+    }
+}
+
 /// Adds the paths that still exist to `imported_wallpapers` and saves once if any was new.
 /// Returns how many were added.
 pub fn add_to_library(
@@ -458,7 +481,10 @@ pub fn add_to_library(
 ) -> Result<usize, String> {
     let mut added = 0;
     for path in paths {
-        if path.to_str().is_some() && path.exists() && settings.add_imported_wallpaper(path.clone())
+        if path.to_str().is_some()
+            && path.exists()
+            && is_listable(path)
+            && settings.add_imported_wallpaper(path.clone())
         {
             added += 1;
         }
@@ -1019,6 +1045,61 @@ mod tests {
     fn oversized_videos_are_not_previewed() {
         assert!(!media_too_large(MAX_MEDIA_BYTES));
         assert!(media_too_large(MAX_MEDIA_BYTES + 1));
+    }
+
+    #[test]
+    fn programs_are_never_listed() {
+        let t = Temp::new("programs");
+        t.file("setup.exe", "x");
+        t.file("UPPER.EXE", "x");
+        t.file(
+            "app/project.json",
+            r#"{"type":"Application","file":"a.exe"}"#,
+        );
+        t.file("app/a.exe", "x");
+        t.file("app/preview.jpg", "x");
+        t.file("untyped/project.json", r#"{"file":"a.exe"}"#);
+        t.file("bare/project.json", "{}");
+        t.file("bare/a.exe", "x");
+        t.file("broken/project.json", "not json");
+        t.file("broken/a.exe", "x");
+        t.file(
+            "disguised/project.json",
+            r#"{"type":"scene","file":"a.EXE"}"#,
+        );
+        t.file(
+            "preset/project.json",
+            r#"{"type":"preset","dependency":"123"}"#,
+        );
+        t.file("ok.png", "x");
+        assert_eq!(
+            names(&run(std::slice::from_ref(&t.0), ScanLimits::default())),
+            ["ok"]
+        );
+        // Nor when the application itself is what was chosen or dropped.
+        for input in ["app", "app/project.json", "setup.exe"] {
+            let report = run(&[t.0.join(input)], ScanLimits::default());
+            assert!(report.items.is_empty(), "{input}");
+        }
+        // A lone program keeps the direct import.
+        let lone = t.0.join("setup.exe").to_string_lossy().into_owned();
+        assert!(!opens_picker(&[lone]));
+    }
+
+    #[test]
+    fn adding_refuses_programs_and_unlisted_files() {
+        let t = Temp::new("add-programs");
+        let exe = t.file("setup.exe", "x");
+        t.file(
+            "app/project.json",
+            r#"{"type":"application","file":"a.exe"}"#,
+        );
+        let script = t.file("run.bat", "x");
+        let config = t.0.join("cfg/settings.json");
+        let mut settings = AppSettings::default();
+        let added = add_to_library(&mut settings, &[exe, t.0.join("app"), script], &config);
+        assert_eq!(added, Ok(0));
+        assert!(settings.imported_wallpapers.is_empty());
     }
 
     #[test]

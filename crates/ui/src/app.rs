@@ -71,6 +71,9 @@ use crate::youtube::{
     probe_youtube_url, save_youtube_stream_wallpaper,
 };
 
+#[path = "app_browse.rs"]
+mod picker;
+
 /// Startup configuration for [`UiApp`].
 #[derive(Debug, Clone)]
 pub struct UiAppConfig {
@@ -506,6 +509,7 @@ pub struct UiApp {
     shuffle_nonce: u64,
     session: Option<UiSession>,
     ipc_inbox: Arc<Mutex<Vec<UiRequest>>>,
+    picker: picker::PickerState,
     workshop_tx: Sender<WorkshopPageResult>,
     workshop_rx: Receiver<WorkshopPageResult>,
     external_tx: Sender<ExternalSourcePageResult>,
@@ -698,6 +702,7 @@ impl UiApp {
             shuffle_nonce: 0,
             session: None,
             ipc_inbox,
+            picker: Default::default(),
             workshop_tx,
             workshop_rx,
             external_tx,
@@ -879,6 +884,7 @@ impl UiApp {
             for req in pending_ipc {
                 self.handle_ipc(req);
             }
+            self.poll_picker();
 
             // 3. Poll system tray menu commands and global hotkeys.
             let tray_cmds = self
@@ -1329,7 +1335,10 @@ impl UiApp {
             // wallpaper hotswaps so the retiring worker exits within ~25 ms of frame 1.
             let timeout_ms = if self.supervisor.has_retiring() {
                 25
-            } else if self.active_external_downloads > 0 || self.yt_task_active {
+            } else if self.active_external_downloads > 0
+                || self.yt_task_active
+                || self.picker.is_scanning()
+            {
                 50
             } else if self.session.is_none() && self.pending_auto_resume.is_none() {
                 1000
@@ -2138,6 +2147,7 @@ impl UiApp {
                     }
                 }
             }
+            UiRequest::Picker { action } => self.handle_picker(action),
             UiRequest::ImportDroppedPaths { paths } => {
                 let mut added = 0usize;
                 let mut added_folders = 0usize;

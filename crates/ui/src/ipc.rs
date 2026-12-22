@@ -380,6 +380,11 @@ pub enum UiRequest {
         /// Folder path on disk.
         path: String,
     },
+    /// A command of the Browse Folder picker.
+    Picker {
+        /// What the picker asks for.
+        action: crate::browse::PickerAction,
+    },
 }
 
 fn default_true_ipc() -> bool {

@@ -88,6 +88,8 @@ pub const UI_ENTRY_URL: &str = "https://frameui.localhost/index.html";
 pub const UI_ENTRY_URL: &str = "frameui://localhost/index.html";
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
+const PICKER_JS: &str = include_str!("../assets/picker.js");
+const PICKER_CSS: &str = include_str!("../assets/picker.css");
 const STYLES_CSS: &str = include_str!("../assets/styles.css");
 const APP_JS: &str = include_str!("../assets/app.js");
 const YOUTUBE_JS: &str = include_str!("../assets/youtube.js");
@@ -148,6 +150,12 @@ pub fn serve_ui_request(
             "application/javascript; charset=utf-8",
             APP_JS,
         ),
+        "picker.js" => text_response(
+            StatusCode::OK,
+            "application/javascript; charset=utf-8",
+            PICKER_JS,
+        ),
+        "picker.css" => text_response(StatusCode::OK, "text/css; charset=utf-8", PICKER_CSS),
         "youtube.js" => text_response(
             StatusCode::OK,
             "application/javascript; charset=utf-8",

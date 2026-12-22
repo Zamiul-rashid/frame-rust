@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>frame-rust</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="picker.css" />
 </head>
 <body>
   <div id="app-backdrop" class="app-backdrop" aria-hidden="true"><i></i><i></i></div>
@@ -103,6 +104,12 @@
                 </svg>
               </button>
               <div class="import-menu" id="import-menu" hidden role="menu">
+                <button class="import-item" id="btn-browse-folder" role="menuitem">
+                  <svg class="import-item-svg" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                    <rect x="2" y="2.5" width="5" height="4.5" rx="0.8"/><rect x="9" y="2.5" width="5" height="4.5" rx="0.8"/><rect x="2" y="9" width="5" height="4.5" rx="0.8"/><rect x="9" y="9" width="5" height="4.5" rx="0.8"/>
+                  </svg>
+                  <span data-i18n="header.browseFolder">Browse Folder…</span>
+                </button>
                 <button class="import-item" id="btn-import-file" role="menuitem">
                   <svg class="import-item-svg" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
                     <path d="M3.5 2.2H9.2L12.5 5.5V13.8H3.5V2.2Z" stroke-linejoin="round"/>
@@ -1559,6 +1566,7 @@
   </div>
 
   <script src="app.js"></script>
+  <script src="picker.js"></script>
   <script src="youtube.js"></script>
 </body>
 </html>
