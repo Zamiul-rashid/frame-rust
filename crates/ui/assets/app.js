@@ -1979,7 +1979,9 @@
       ? t("inspector.removeFavorite", "Remove from Favorites")
       : t("inspector.addFavorite", "Add to Favorites");
 
-    const isLive = Boolean(activeNorm && wp.normKey === activeNorm && state.status.state !== "stopped");
+    // Each display can run its own wallpaper; `activePath` names only one of them.
+    const isLive = state.status.state !== "stopped" && Boolean(wp.normKey) && (wp.normKey === activeNorm
+      || state.monitors.some((m) => normPath(m.assignedPath) === wp.normKey));
     liveDot.className = "card-live-dot" + (state.status.paused ? " is-paused" : "");
     liveDot.parentElement.hidden = !isLive;
     liveDot.nextElementSibling.textContent = state.status.paused
