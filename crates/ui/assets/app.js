@@ -1440,8 +1440,8 @@
 
     const img = document.getElementById("ws-insp-preview");
     img.referrerPolicy = "no-referrer";
-    if (img.src !== item.previewUrl) img.src = item.previewUrl;
     img.alt = item.title;
+    stillPreview(img.parentElement, img, item.previewUrl);
     document.getElementById("ws-insp-title").textContent = item.title;
     document.getElementById("ws-insp-type").textContent = item.wallpaperType ? typeLabel(item.wallpaperType) : typeLabel("Video");
 
@@ -1670,7 +1670,7 @@
     body.hidden = false;
 
     const img = document.getElementById("ws-insp-preview");
-    if (img.src !== item.previewDataUri) img.src = item.previewDataUri;
+    plainPreview(img, item.previewDataUri);
     img.alt = item.title;
     document.getElementById("ws-insp-title").textContent = item.title;
     document.getElementById("ws-insp-type").textContent = typeLabel(item.wallpaperType);
@@ -1829,6 +1829,67 @@
   const libraryCardCache = new Map();
   let hoveredAnimCard = null;
   let hoverAnimTimer = null;
+
+  /**
+   * An animated picture repaints the window on every frame, and Workshop previews are mostly
+   * GIFs. This shows the first frame on a canvas, and puts `url` into `img` only while the
+   * pointer is on `host` and the window has focus. The first frame comes from a picture outside
+   * the document: WebKitGTK keeps advancing one that is in it, even while it is hidden.
+   */
+  function stillPreview(host, img, url) {
+    let still = img._still;
+    if (!still) {
+      still = document.createElement("canvas");
+      still.className = `${img.className} still-preview`;
+      still.setAttribute("role", "img");
+      still._img = img;
+      img._still = still;
+      img.after(still);
+      host.addEventListener("mouseenter", () => playPreview(img, true));
+      host.addEventListener("mouseleave", () => playPreview(img, false));
+    }
+    still.setAttribute("aria-label", img.alt);
+    if (img._url === url) return;
+    img._url = url;
+    still.width = 0;
+    const first = new Image();
+    first.referrerPolicy = "no-referrer";
+    first.onload = () => {
+      if (img._url !== url) return;
+      still.width = first.naturalWidth;
+      still.height = first.naturalHeight;
+      still.getContext("2d").drawImage(first, 0, 0);
+    };
+    first.src = url;
+    playPreview(img, host.matches(":hover") && document.hasFocus());
+  }
+
+  /** Shows a picture that does not move in an `img` that `stillPreview` may have used before. */
+  function plainPreview(img, url) {
+    if (img._still) {
+      img._url = null;
+      img._still.hidden = true;
+      img.hidden = false;
+    }
+    if (img.src !== url) img.src = url;
+  }
+
+  function playPreview(img, on) {
+    if (!img._url) return;
+    if (on) img.src = img._url;
+    else img.removeAttribute("src");
+    img.hidden = !on;
+    img._still.hidden = on;
+  }
+
+  /** Stops every preview that is moving under the pointer; a window in the background gets no `mouseleave`. */
+  function stopMovingPreviews() {
+    stopHoverAnimation();
+    document.querySelectorAll(".still-preview").forEach((still) => playPreview(still._img, false));
+    const insp = document.getElementById("insp-preview");
+    if (insp.dataset.animSrc && insp.src === insp.dataset.animSrc) insp.src = insp.dataset.staticSrc;
+  }
+  window.addEventListener("blur", stopMovingPreviews);
 
   function stopHoverAnimation(card) {
     if (hoverAnimTimer) {
@@ -2148,12 +2209,11 @@
       if (item.previewUrl) {
         const img = document.createElement("img");
         img.className = "wp-card-img";
-        img.loading = "lazy";
         img.decoding = "async";
         img.referrerPolicy = "no-referrer";
-        img.src = item.previewUrl;
         img.alt = item.title;
         card.appendChild(img);
+        stillPreview(card, img, item.previewUrl);
       } else {
         const ph = document.createElement("div");
         ph.className = "wp-card-placeholder";
@@ -2214,8 +2274,8 @@
 
     const img = document.getElementById("ws-insp-preview");
     img.referrerPolicy = "no-referrer";
-    if (img.src !== item.previewUrl) img.src = item.previewUrl;
     img.alt = item.title;
+    stillPreview(img.parentElement, img, item.previewUrl);
     document.getElementById("ws-insp-title").textContent = item.title;
     document.getElementById("ws-insp-type").textContent = typeLabel(item.wallpaperType);
     const resEl = document.getElementById("ws-insp-res");
