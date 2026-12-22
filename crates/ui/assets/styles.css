@@ -798,12 +798,7 @@ html, body {
   text-overflow: ellipsis;
 }
 
-.ws-loading {
-  padding: 40px 20px;
-  text-align: center;
-  color: var(--text-secondary);
-  font-size: 14px;
-}
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .empty-state { padding: 64px 20px; text-align: center; color: var(--text-secondary); }
 .empty-title { font-size: 15px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px; }
@@ -2515,6 +2510,13 @@ input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-o
 .filter-reset-btn { background: var(--control-fill); color: var(--text-primary); box-shadow: none; }
 .filter-reset-btn:hover:not(:disabled) { background: var(--control-hover); }
 .ws-dl-progress { background: rgba(0, 0, 0, 0.24); }
+
+/* Discover pictures: a still placeholder (nothing to repaint) until the picture is there. */
+.wp-card.is-loading { background: linear-gradient(150deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.02)); }
+.wp-card:is(.is-loading, .is-broken) .wp-card-img { visibility: hidden; }
+.wp-card.is-skeleton { pointer-events: none; }
+.wp-card-broken { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; padding-bottom: 18px; color: var(--text-secondary); font-size: 12px; }
+.wp-card.is-broken .wp-card-broken { display: flex; }
 
 /* A window in the background does not need its endless indicators to move. */
 .is-inactive :is(.ws-dl-spinner, .is-indeterminate) { animation-play-state: paused !important; }

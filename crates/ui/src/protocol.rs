@@ -92,6 +92,7 @@ const PICKER_JS: &str = include_str!("../assets/picker.js");
 const PICKER_CSS: &str = include_str!("../assets/picker.css");
 const STYLES_CSS: &str = include_str!("../assets/styles.css");
 const APP_JS: &str = include_str!("../assets/app.js");
+const PREVIEWS_JS: &str = include_str!("../assets/previews.js");
 const YOUTUBE_JS: &str = include_str!("../assets/youtube.js");
 
 /// Embedded Simplified Chinese translation catalog (served only when `zh-CN` is selected).
@@ -149,6 +150,11 @@ pub fn serve_ui_request(
             StatusCode::OK,
             "application/javascript; charset=utf-8",
             APP_JS,
+        ),
+        "previews.js" => text_response(
+            StatusCode::OK,
+            "application/javascript; charset=utf-8",
+            PREVIEWS_JS,
         ),
         "picker.js" => text_response(
             StatusCode::OK,
@@ -1239,6 +1245,7 @@ mod tests {
         for (path, status) in [
             ("index.html", StatusCode::OK),
             ("app.js", StatusCode::OK),
+            ("previews.js", StatusCode::OK),
             ("preview/..%2F..%2Fetc%2Fpasswd", StatusCode::BAD_REQUEST),
             ("preview/unknown?mode=thumb", StatusCode::NOT_FOUND),
             ("../Cargo.toml", StatusCode::NOT_FOUND),
