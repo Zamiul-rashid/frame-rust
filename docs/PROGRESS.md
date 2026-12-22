@@ -206,6 +206,9 @@
   - The GNOME extension declares GNOME 46 to 51. GNOME 50 is the main tested system; GNOME 51 passed in a virtual machine with software rendering. Multiple displays were tested with virtual displays only.
   - Known limits: no spanning and no application wallpapers.
   - Docs: `docs/linux/USER_GUIDE.md`, `MAKE_WALLPAPERS.md`, `TROUBLESHOOTING.md`, `MANUAL_TESTS.md`.
+- **Linux port: video decoding on the rendering GPU**:
+  - Intel and AMD use VA-API only, so a hybrid laptop's NVIDIA GPU is not opened; NVDEC stays for NVIDIA-rendered wallpapers and high performance mode. CPU decoding logs one warning naming the driver package and uses at most 6 threads. The `.deb` recommends the VA-API drivers.
+  - Checked on an i7-12650H + RTX 3050 Ti laptop, Ubuntu 26.04, headless GNOME, with the Intel driver unpacked locally. Not run: AMD hardware, an NVIDIA-only system, real monitors.
 
 ## Next Up
 1. **Wallpaper Engine Playlist Import** (requested by Reddit user): parse WE `config.json` (`<user>.general.playlists` and active monitor `wallpaperconfig.selectedwallpapers.*.playlist`), match item paths (`scene.pkg` / `project.json` / media / folder + Workshop ID fallback) to our library, carry over rotation delay & shuffle settings, and add a 1-click **Import from Wallpaper Engine** button in the Playlists UI.

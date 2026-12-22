@@ -76,6 +76,9 @@ Tests that need a compositor run in a private headless GNOME Shell. See the head
 | Lock and unlock; suspend and resume | Pauses and comes back |
 | Power saver on battery; pause on battery | Follows the settings |
 | Application rules | Pause, keep running, mute |
+| Hybrid laptop, video wallpaper, VA-API driver installed | `hwdec` is `vaapi`; `nvidia-smi` does not list `frame-tools` |
+| Hybrid laptop without the VA-API driver | `hwdec` is `no`, one warning names the package; NVIDIA unused |
+| NVIDIA-only system, or high performance mode | `hwdec` is `nvdec` or `nvdec-copy` |
 | Sound; same wallpaper on two displays; mute when another app plays | One sound source; no self-mute |
 | Rotation with and without a playlist | Changes at the chosen interval |
 | Ctrl+Alt+P, M, N (GNOME 48+) | Confirmation from GNOME, then they work |
