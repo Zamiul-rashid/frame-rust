@@ -67,6 +67,15 @@ To test sound capture, play some music and run `frame-tools probe-audio --second
 
 ## High processor, memory or battery use
 
+- A video needs the graphics driver's VA-API part to be decoded on the graphics processor.
+  Without it frame-rust decodes on the processor and logs one warning. On Intel:
+
+  ```bash
+  sudo apt install intel-media-va-driver-non-free
+  ```
+
+  `intel-media-va-driver` is the free variant and cannot decode AV1. Processors older than
+  Broadwell need `i965-va-driver`. AMD and NVIDIA drivers come with the graphics driver.
 - Choose a lower preset, or lower **Target framerate**, in **Settings**, **Quality &
   Performance**.
 - Videos ignore the frame rate limit. Use a 30 frames per second file no larger than your screen.

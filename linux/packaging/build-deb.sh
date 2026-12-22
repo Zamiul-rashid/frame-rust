@@ -76,7 +76,7 @@ Architecture: amd64
 Maintainer: $MAINTAINER
 Installed-Size: $(du -sk --exclude=DEBIAN "$ROOT" | cut -f1)
 Depends: $depends
-Recommends: yt-dlp, ffmpeg, gnome-shell-extension-appindicator, libgtk-layer-shell0, libpulse0, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
+Recommends: va-driver-all, mesa-va-drivers, yt-dlp, ffmpeg, gnome-shell-extension-appindicator, libgtk-layer-shell0, libpulse0, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
 Section: utils
 Priority: optional
 Homepage: https://github.com/aliumutidiz/frame-rust

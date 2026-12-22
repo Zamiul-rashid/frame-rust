@@ -151,7 +151,7 @@ cargo run -p frame-tools --release -- run-video path/to/picture.png --seconds 30
 - `--monitor <connector>` plays on one monitor, `--scale fill|fit|stretch|center` picks the scaling, `--unmute` and `--volume` control audio (muted by default).
 - **Hardware decoding:** video is decoded on the GPU that draws the wallpaper. On Intel and AMD that is VA-API only, so a laptop's NVIDIA GPU is left alone; when NVIDIA draws the wallpaper, or high performance mode is on, NVDEC is used. Without a usable decoder the video is decoded on the CPU and one warning names the package to install (`intel-media-va-driver`, or `intel-media-va-driver-non-free` for AV1; AMD's driver is in `mesa-libgallium`). Check the `hwdec=...` value in the line printed after start (`vaapi`, `nvdec`, `nvdec-copy`, or `no`). `--backend software` forces CPU decoding. The other `--backend` values are Windows-only and ignored.
 - If `libmpv.so.2` cannot be loaded, `run-video` exits with status 1 and lists the places it searched. `FRAME_MPV_DLL=<path>` or `--mpv-dll <path>` points at a specific library.
-- Known limits: the 32 px GNOME 46 strip and the overview limits above apply; Intel VA-API was not tested on the development machine.
+- Known limits: the 32 px GNOME 46 strip and the overview limits above apply.
 
 ## Uninstall
 
