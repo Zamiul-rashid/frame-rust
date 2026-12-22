@@ -74,6 +74,7 @@ fn main() {
     install_panic_logging();
     if args.iter().any(|a| a == "--probe-workshop") {
         let q = frame_ui::workshop::WorkshopQuery {
+            request: 0,
             sort: "trend".to_string(),
             search: String::new(),
             wallpaper_type: String::new(),
@@ -106,6 +107,7 @@ fn main() {
         let mut failed = false;
         for src in ["wallhaven", "nasa", "wikimedia", "motionbgs", "wallsflow"] {
             let q = frame_ui::sources::ExternalSourceQuery {
+                request: 0,
                 source: src.to_string(),
                 search: String::new(),
                 sort: if src == "wallhaven" {

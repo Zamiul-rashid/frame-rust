@@ -760,51 +760,14 @@
   };
 
   window.__frameReceiveWorkshop = function (res) {
-    rememberPage(state.workshop, res);
-    showWorkshopPage(res);
+    receivePage(state.workshop, res, res.query && res.query.request, renderWorkshop);
   };
-
-  function showWorkshopPage(res) {
-    state.workshop.loading = false;
-    state.workshop.loaded = true;
-    state.workshop.page = res.page || 1;
-    state.workshop.totalPages = res.totalPages || 1;
-    state.workshop.totalCount = res.totalCount || 0;
-    state.workshop.items = res.items || [];
-    state.workshop.error = res.error || null;
-    if (!state.workshop.items.some((i) => i.id === state.workshop.selectedId)) {
-      state.workshop.selectedId = state.workshop.items[0] ? state.workshop.items[0].id : null;
-    }
-    if (state.discoverSource === "workshop") {
-      renderWorkshop();
-    }
-  }
 
   window.__frameReceiveExternal = function (res) {
     const list = res && state.external[res.source];
     if (!list) return;
-    rememberPage(list, res);
-    showExternalPage(res);
+    receivePage(list, res, res.request, () => renderExternalSource(res.source));
   };
-
-  function showExternalPage(res) {
-    const src = res && res.source;
-    const ext = src && state.external[src];
-    if (!ext) return;
-    ext.loading = false;
-    ext.loaded = !res.error;
-    ext.page = res.page || 1;
-    ext.totalPages = res.totalPages || 1;
-    ext.totalCount = res.totalCount || 0;
-    ext.items = res.items || [];
-    ext.error = res.error || null;
-    if (!ext.items.some((i) => i.id === ext.selectedId)) {
-      ext.selectedId = ext.items[0] ? ext.items[0].id : null;
-    }
-    if (state.discoverSource === src) {
-      renderExternalSource(src);
-    }
-  }
 
   window.__frameExternalDownloadProgress = function (prog) {
     if (!prog || !prog.id) return;
@@ -882,7 +845,7 @@
       wsTypesEl.appendChild(makeCheckbox(typeLabel(type), state.workshop.filters.types.has(type), (checked) => {
         if (checked) state.workshop.filters.types.add(type); else state.workshop.filters.types.delete(type);
         updateFilterBadges();
-        fetchWorkshop(1);
+        fetchWorkshop();
       }));
     }
 
@@ -899,7 +862,7 @@
       inp.addEventListener("change", () => {
         state.workshop.filters.rating = r;
         updateFilterBadges();
-        fetchWorkshop(1);
+        fetchWorkshop();
       });
       const sp = document.createElement("span");
       sp.textContent = ratingLabel(r);
@@ -918,7 +881,7 @@
           if (box.dataset.val !== res) box.checked = false;
         });
         updateFilterBadges();
-        fetchWorkshop(1);
+        fetchWorkshop();
       }, res));
     }
 
@@ -928,7 +891,7 @@
       wsGenresEl.appendChild(makeCheckbox(genreLabel(g), state.workshop.filters.genres.has(g), (checked) => {
         if (checked) state.workshop.filters.genres.add(g); else state.workshop.filters.genres.delete(g);
         updateFilterBadges();
-        fetchWorkshop(1);
+        fetchWorkshop();
       }));
     }
   }
@@ -998,42 +961,207 @@
   const PAGE_CACHE_MAX = 20;
   const pageCache = new Map();
 
+  /** Requests on their way, by the number their answer will carry. */
+  const sentPages = new Map();
+  let pageRequest = 0;
+  /** Pages one view may ask for by itself, without the user scrolling. */
+  const AUTO_PAGES = 8;
+
+  /** The list behind the Discover grid, or `null` (Free Catalog). */
+  function currentList() {
+    if (state.discoverSource === "workshop") return state.workshop;
+    return state.external[state.discoverSource] || null;
+  }
+
   /**
-   * Sends `payload`, unless its answer is cached: then `receive` gets that at once. `list` is the
-   * source's state; `fresh` (Search, Retry) asks the site again.
+   * Asks for one page of `list`, or takes it from the cache (`fresh`, for Search and Retry, asks
+   * the site again). Only the answer to the latest request of a list is shown.
    */
   function requestPage(list, payload, receive, fresh) {
     const key = JSON.stringify(payload);
+    const number = ++pageRequest;
+    list.expect = number;
     const hit = pageCache.get(key);
-    // Not while an answer is outstanding: it would arrive later and replace the cached page.
-    if (!fresh && !list.pending && hit && Date.now() - hit.at < PAGE_CACHE_MS) {
+    if (!fresh && hit && Date.now() - hit.at < PAGE_CACHE_MS) {
       const ids = new Set(state.library.map((w) => w.id));
       hit.res.items.forEach((item) => { item.installed = ids.has(item.id); });
-      receive(hit.res);
+      list.expect = 0;
+      takePage(list, hit.res);
+      receive();
       return;
     }
-    list.pending = (list.pending || 0) + 1;
-    // Answers do not say what they answer, so only a lone request is remembered.
-    list.requestKey = list.pending === 1 ? key : null;
-    post(payload);
+    sentPages.set(number, { key, receive });
+    post({ cmd: payload.cmd, query: { ...payload.query, request: number } });
   }
 
-  function rememberPage(list, res) {
-    list.pending = Math.max(0, (list.pending || 0) - 1);
-    const key = list.requestKey;
-    if (list.pending > 0 || !key) return;
-    list.requestKey = null;
-    if (res.error || !(res.items || []).length) return;
-    pageCache.delete(key);
-    pageCache.set(key, { at: Date.now(), res });
-    if (pageCache.size > PAGE_CACHE_MAX) pageCache.delete(pageCache.keys().next().value);
+  function receivePage(list, res, number, render) {
+    const sent = sentPages.get(number);
+    sentPages.delete(number);
+    if (sent && !res.error && (res.items || []).length) {
+      pageCache.delete(sent.key);
+      pageCache.set(sent.key, { at: Date.now(), res });
+      if (pageCache.size > PAGE_CACHE_MAX) pageCache.delete(pageCache.keys().next().value);
+    }
+    // An answer to an earlier search of this source: the list has moved on.
+    if (number !== list.expect) return;
+    list.expect = 0;
+    takePage(list, res);
+    if (currentList() === list) render();
   }
 
-  function fetchWorkshop(pageNum, fresh) {
-    state.workshop.loading = true;
-    state.workshop.error = null;
-    renderWorkshop();
+  /** Puts an answer into `list`: a new list's first page, or more for the one shown. */
+  function takePage(list, res) {
+    if (list.more) {
+      list.more = false;
+      if (res.error) {
+        list.moreError = res.error;
+        return;
+      }
+      // Sites shift items between pages while the user reads.
+      const seen = new Set(list.items.map((item) => item.id));
+      for (const item of res.items || []) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          list.items.push(item);
+        }
+      }
+      list.page = list.asked;
+      list.totalPages = res.totalPages || 1;
+      return;
+    }
+    list.loading = false;
+    list.loaded = !res.error;
+    list.page = res.page || 1;
+    list.totalPages = res.totalPages || 1;
+    list.items = (res.items || []).slice();
+    list.error = res.error || null;
+    if (!list.items.some((i) => i.id === list.selectedId)) {
+      list.selectedId = list.items[0] ? list.items[0].id : null;
+    }
+  }
 
+  /** Empties `list` for a new search. */
+  function startList(list, payload) {
+    forgetCards(list);
+    list.payload = payload;
+    list.items = [];
+    list.page = 0;
+    list.totalPages = 1;
+    list.loading = true;
+    list.loaded = false;
+    list.error = null;
+    list.more = false;
+    list.moreError = null;
+    list.auto = 0;
+    list.scrollTop = 0;
+  }
+
+  /** Asks for the page after the last one of `list`. */
+  function loadMore(list, fresh) {
+    if (list.loading || list.more || !list.payload || list.page >= list.totalPages) return;
+    list.more = true;
+    list.moreError = null;
+    list.asked = list.page + 1;
+    const render = list === state.workshop ? renderWorkshop : () => renderExternalSource(list.payload.query.source);
+    const redraw = () => { if (currentList() === list) render(); };
+    redraw();
+    requestPage(list, { cmd: list.payload.cmd, query: { ...list.payload.query, page: list.asked } }, redraw, fresh);
+  }
+
+  /**
+   * Loads the next page when the cards do not fill the view, or when the user has scrolled to
+   * within a screen of their end.
+   */
+  function fillGrid() {
+    const scroller = document.getElementById("ws-grid-scroll");
+    const list = currentList();
+    if (!list || !scroller.clientHeight || list.loading || list.more || list.error || list.moreError) return;
+    if (list.page >= list.totalPages) return;
+    const below = document.getElementById("ws-grid").getBoundingClientRect().bottom
+      - scroller.getBoundingClientRect().bottom;
+    const near = scroller.scrollTop > 0 ? below < scroller.clientHeight : below < 0;
+    if (!near) return;
+    if (list.auto >= AUTO_PAGES) {
+      renderMore(list);
+      return;
+    }
+    list.auto += 1;
+    loadMore(list);
+  }
+
+  let fillQueued = false;
+  function scheduleFill() {
+    if (fillQueued) return;
+    fillQueued = true;
+    requestAnimationFrame(() => {
+      fillQueued = false;
+      fillGrid();
+    });
+  }
+
+  /** The line under the grid: a failed page, the end of the list, or a button to go on. */
+  function renderMore(list) {
+    const box = document.getElementById("ws-more");
+    const text = document.getElementById("ws-more-text");
+    const button = document.getElementById("ws-more-btn");
+    const shown = list && !list.loading && !list.error && !list.more && list.items.length > 0;
+    const failed = shown && Boolean(list.moreError);
+    const ended = shown && !failed && list.page >= list.totalPages;
+    const scroller = document.getElementById("ws-grid-scroll");
+    // The view asked for all it may by itself and still cannot be scrolled.
+    const stuck = shown && !failed && !ended && list.auto >= AUTO_PAGES && scroller.scrollHeight <= scroller.clientHeight;
+    box.hidden = !(failed || ended || stuck);
+    text.textContent = failed
+      ? t("discover.loadMoreError", "Couldn't load more")
+      : ended ? t("discover.thatsAll", "That's all") : "";
+    text.title = failed ? list.moreError : "";
+    button.hidden = !(failed || stuck);
+    button.textContent = failed ? t("common.retry", "Retry") : t("discover.loadMore", "Load more");
+  }
+
+  /** "36 shown", where Prev and Next used to be. */
+  function renderShownCount(list) {
+    document.getElementById("ws-page-label").textContent = list.items.length
+      ? t("discover.shownCount", "{count} shown", { count: list.items.length })
+      : "";
+  }
+
+  function wireEndlessGrid() {
+    const scroller = document.getElementById("ws-grid-scroll");
+    const atList = () => {
+      const list = currentList();
+      return list && list.items === shownItems ? list : null;
+    };
+    scroller.addEventListener("scroll", () => {
+      const list = atList();
+      if (!list || !scroller.clientHeight) return;
+      // Going further down is the user asking for more.
+      if (scroller.scrollTop > (list.scrollTop || 0)) list.auto = 0;
+      list.scrollTop = scroller.scrollTop;
+      scheduleFill();
+    }, { passive: true });
+    // Shown again, or another size: go back to the same place and see whether it is filled.
+    new ResizeObserver(() => {
+      const list = atList();
+      if (!list || !scroller.clientHeight) return;
+      scroller.scrollTop = list.scrollTop || 0;
+      list.auto = 0;
+      scheduleFill();
+    }).observe(scroller);
+    document.getElementById("ws-more-btn").addEventListener("click", () => {
+      const list = currentList();
+      if (!list) return;
+      list.auto = 0;
+      if (list.moreError) {
+        list.moreError = null;
+        loadMore(list, true);
+      } else {
+        loadMore(list);
+      }
+    });
+  }
+
+  function fetchWorkshop(fresh) {
     const f = state.workshop.filters;
     const extraTags = [];
     if (f.approved) extraTags.push("Approved");
@@ -1050,7 +1178,7 @@
       for (const type of typeArr) extraTags.push(type);
     }
 
-    requestPage(state.workshop, {
+    const payload = {
       cmd: "fetchWorkshop",
       query: {
         sort: document.getElementById("ws-sort").value || "trend",
@@ -1059,9 +1187,12 @@
         ageRating: f.rating || "Everyone",
         requiredTags: extraTags,
         hideAnime: Boolean(f.hideAnime),
-        page: Math.max(1, pageNum || 1),
+        page: 1,
       },
-    }, showWorkshopPage, fresh);
+    };
+    startList(state.workshop, payload);
+    renderWorkshop();
+    requestPage(state.workshop, payload, renderWorkshop, fresh);
   }
 
   function selectedWallpaper() {
@@ -1234,16 +1365,11 @@
     }
   }
 
-  function fetchExternalSource(src, pageNum, fresh) {
+  function fetchExternalSource(src, fresh) {
     const ext = state.external[src];
     if (!ext) return;
-    ext.loading = true;
-    ext.error = null;
     ext.search = src === "wallsflow" ? "" : document.getElementById("ws-search-input").value.trim();
-    if (state.discoverSource === src) {
-      renderExternalSource(src);
-    }
-    requestPage(ext, {
+    const payload = {
       cmd: "fetchExternalSource",
       query: {
         source: src,
@@ -1251,9 +1377,13 @@
         sort: src === "wallhaven" ? (document.getElementById("ext-sort").value || "toplist") : "",
         resolution: src === "wallhaven" ? (document.getElementById("ext-res").value || "") : "",
         hideAnime: src === "wallhaven" ? Boolean(document.getElementById("ext-hide-anime").checked) : false,
-        page: Math.max(1, pageNum || 1),
+        page: 1,
       },
-    }, showExternalPage, fresh);
+    };
+    const render = () => { if (state.discoverSource === src) renderExternalSource(src); };
+    startList(ext, payload);
+    render();
+    requestPage(ext, payload, render, fresh);
   }
 
   function renderWorkshopGuideBanner() {
@@ -1333,12 +1463,12 @@
       const btn = document.getElementById("btn-ws-filters");
       drawer.hidden = !btn.classList.contains("is-open");
       if (!state.workshop.loaded && !state.workshop.loading) {
-        fetchWorkshop(1);
+        fetchWorkshop();
       }
     }
 
     if (isExt && !state.external[next].loaded && !state.external[next].loading) {
-      fetchExternalSource(next, 1);
+      fetchExternalSource(next);
     }
 
     renderDiscover();
@@ -1378,25 +1508,12 @@
 
     loading.textContent = t(meta.loadingKey, meta.loadingText);
     loading.hidden = !ext.loading;
-    document.getElementById("ws-prev").disabled = ext.loading || ext.page <= 1;
-    document.getElementById("ws-next").disabled = ext.loading || ext.page >= ext.totalPages;
-    document.getElementById("ws-page-label").textContent =
-      ext.totalCount > 0
-        ? t("common.pageWithTotal", "Page {page} / {totalPages} ({total})", {
-          page: ext.page,
-          totalPages: Math.min(ext.totalPages, 999),
-          total: formatCount(ext.totalCount),
-        })
-        : ext.totalPages > 1 && src !== "motionbgs"
-          ? t("common.pageOf", "Page {page} / {totalPages}", {
-            page: ext.page,
-            totalPages: Math.min(ext.totalPages, 999),
-          })
-          : t("common.page", "Page {page}", { page: ext.page });
+    renderShownCount(ext);
 
     grid.setAttribute("aria-busy", String(ext.loading));
     if (ext.loading) {
       showSkeletonCards(grid);
+      renderMore(ext);
       empty.hidden = true;
       if (retryBtn) retryBtn.hidden = true;
       renderExternalInspector(src);
@@ -1404,7 +1521,8 @@
     }
 
     if (ext.error) {
-      grid.replaceChildren();
+      clearGrid(grid);
+      renderMore(ext);
       empty.hidden = false;
       emptyTitle.textContent = t("discover.errorLoad", "Could not load {source}", { source: meta.label });
       emptySub.textContent = ext.error;
@@ -1414,7 +1532,7 @@
     }
 
     if (retryBtn) retryBtn.hidden = true;
-    empty.hidden = ext.items.length > 0;
+    empty.hidden = ext.items.length > 0 || ext.more || (ext.page < ext.totalPages && ext.auto < AUTO_PAGES);
     if (ext.items.length === 0) {
       emptyTitle.textContent = t(meta.emptyTitleKey, meta.emptyTitle);
       emptySub.textContent = t(meta.emptySubKey, meta.emptySub);
@@ -1460,7 +1578,9 @@
 
       return card;
     });
+    renderMore(ext);
     renderExternalInspector(src);
+    scheduleFill();
   }
 
   function renderExternalInspector(src) {
@@ -1653,7 +1773,8 @@
     const retryBtn = document.getElementById("ws-btn-retry");
     if (retryBtn) retryBtn.hidden = true;
     loading.hidden = true;
-    grid.innerHTML = "";
+    clearGrid(grid);
+    renderMore(null);
     empty.hidden = state.catalog.length > 0;
 
     const frag = document.createDocumentFragment();
@@ -1899,13 +2020,16 @@
     first.referrerPolicy = "no-referrer";
     const draw = () => {
       if (img._url !== url) return;
-      still.width = first.naturalWidth;
-      still.height = first.naturalHeight;
-      still.getContext("2d").drawImage(first, 0, 0);
+      // No larger than it is shown: a long list keeps hundreds of these.
+      const shown = (host.clientWidth || 384) * (window.devicePixelRatio || 1);
+      const scale = Math.min(1, shown / first.naturalWidth);
+      still.width = Math.round(first.naturalWidth * scale);
+      still.height = Math.round(first.naturalHeight * scale);
+      still.getContext("2d").drawImage(first, 0, 0, still.width, still.height);
     };
     // A grid card (`host`) waits its turn; the inspector's one picture loads at once.
     if (queued) {
-      window.FramePreviews.add(host, first, url, draw);
+      window.FramePreviews.add(host, first, url, draw, () => { still.width = 0; });
     } else {
       first.onload = draw;
       first.src = url;
@@ -2211,35 +2335,73 @@
     }
   }
 
-  /** Cards already built for a page of results, so that coming back to it keeps its pictures. */
+  /** Cards already built for a list of results, so that coming back to it keeps its pictures. */
   const discoverCards = new WeakMap();
+  /** The items array whose cards are in the grid. */
+  let shownItems = null;
 
-  function showDiscoverCards(grid, page, create) {
+  function showDiscoverCards(grid, list, create) {
     const lang = state.settings && state.settings.language;
-    let built = discoverCards.get(page.items);
-    if (!built || built.lang !== lang) {
-      window.FramePreviews.newPage(document.getElementById("ws-grid-scroll"));
-      built = { lang, cards: page.items.map(create) };
-      discoverCards.set(page.items, built);
+    const scroller = document.getElementById("ws-grid-scroll");
+    let built = discoverCards.get(list.items);
+    if (built && built.lang !== lang) {
+      window.FramePreviews.forget(built.cards);
+      built = null;
+    }
+    if (!built) {
+      built = { lang, cards: [] };
+      discoverCards.set(list.items, built);
+    }
+    if (built.cards.length < list.items.length) {
+      window.FramePreviews.newPage(scroller);
+      for (let i = built.cards.length; i < list.items.length; i += 1) built.cards.push(create(list.items[i]));
     }
     built.cards.forEach((card, i) => {
-      const item = page.items[i];
-      card.classList.toggle("is-selected", item.id === page.selectedId);
+      const item = list.items[i];
+      card.classList.toggle("is-selected", item.id === list.selectedId);
       card._installed.hidden = !item.installed;
     });
-    if (built.cards.length === grid.childElementCount && built.cards.every((card, i) => grid.children[i] === card)) return;
-    grid.replaceChildren(...built.cards);
+    // Cards already in place stay there, with the keyboard focus and the scroll position.
+    grid.querySelectorAll(".is-skeleton").forEach((card) => card.remove());
+    const kept = grid.childElementCount;
+    if (kept <= built.cards.length && built.cards.slice(0, kept).every((card, i) => grid.children[i] === card)) {
+      grid.append(...built.cards.slice(kept));
+    } else {
+      grid.replaceChildren(...built.cards);
+    }
+    if (list.more) {
+      const columns = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
+      const count = columns * 2 - (built.cards.length % columns || columns);
+      grid.append(...Array.from({ length: count }, skeletonCard));
+    }
+    if (shownItems !== list.items) {
+      shownItems = list.items;
+      scroller.scrollTop = list.scrollTop || 0;
+    }
   }
 
-  /** Placeholders the size of real cards, shown while a page of results is on its way. */
+  function forgetCards(list) {
+    const built = list.items && discoverCards.get(list.items);
+    if (built) window.FramePreviews.forget(built.cards);
+  }
+
+  function clearGrid(grid) {
+    shownItems = null;
+    grid.replaceChildren();
+  }
+
+  function skeletonCard() {
+    const card = document.createElement("div");
+    card.className = "wp-card is-loading is-skeleton";
+    card.setAttribute("aria-hidden", "true");
+    return card;
+  }
+
+  /** Placeholders the size of real cards, shown while a list's first page is on its way. */
   function showSkeletonCards(grid) {
+    shownItems = null;
     document.getElementById("ws-grid-scroll").scrollTop = 0;
-    grid.replaceChildren(...Array.from({ length: 12 }, () => {
-      const card = document.createElement("div");
-      card.className = "wp-card is-loading is-skeleton";
-      card.setAttribute("aria-hidden", "true");
-      return card;
-    }));
+    grid.replaceChildren(...Array.from({ length: 12 }, skeletonCard));
   }
 
   /** The parts every Discover card has besides its picture. */
@@ -2274,20 +2436,12 @@
 
     loading.textContent = t("workshop.loading", "Loading Steam Workshop catalog…");
     loading.hidden = !ws.loading;
-    document.getElementById("ws-prev").disabled = ws.loading || ws.page <= 1;
-    document.getElementById("ws-next").disabled = ws.loading || ws.page >= ws.totalPages;
-    document.getElementById("ws-page-label").textContent =
-      ws.totalCount > 0
-        ? t("common.pageWithTotal", "Page {page} / {totalPages} ({total})", {
-          page: ws.page,
-          totalPages: Math.min(ws.totalPages, 999),
-          total: formatCount(ws.totalCount),
-        })
-        : t("common.page", "Page {page}", { page: ws.page });
+    renderShownCount(ws);
 
     grid.setAttribute("aria-busy", String(ws.loading));
     if (ws.loading) {
       showSkeletonCards(grid);
+      renderMore(ws);
       empty.hidden = true;
       if (retryBtn) retryBtn.hidden = true;
       renderWorkshopInspector();
@@ -2295,7 +2449,8 @@
     }
 
     if (ws.error) {
-      grid.replaceChildren();
+      clearGrid(grid);
+      renderMore(ws);
       empty.hidden = false;
       emptyTitle.textContent = t("workshop.errorLoad", "Could not load Steam Workshop");
       emptySub.textContent = ws.error;
@@ -2305,7 +2460,7 @@
     }
 
     if (retryBtn) retryBtn.hidden = true;
-    empty.hidden = ws.items.length > 0;
+    empty.hidden = ws.items.length > 0 || ws.more || (ws.page < ws.totalPages && ws.auto < AUTO_PAGES);
     if (ws.items.length === 0) {
       emptyTitle.textContent = t("workshop.emptyTitle", "No matching Workshop wallpapers");
       emptySub.textContent = t("workshop.emptySub", "Try broadening your search keyword or resetting filters.");
@@ -2351,7 +2506,9 @@
 
       return card;
     });
+    renderMore(ws);
     renderWorkshopInspector();
+    scheduleFill();
   }
 
   function renderWorkshopInspector() {
@@ -3581,22 +3738,22 @@
       document.getElementById("ws-search-clear").hidden = true;
       buildFilterDrawers();
       updateFilterBadges();
-      fetchWorkshop(1);
+      fetchWorkshop();
     });
     document.getElementById("ws-f-approved").addEventListener("change", (e) => {
       state.workshop.filters.approved = e.target.checked;
       updateFilterBadges();
-      fetchWorkshop(1);
+      fetchWorkshop();
     });
     document.getElementById("ws-f-audio").addEventListener("change", (e) => {
       state.workshop.filters.audio = e.target.checked;
       updateFilterBadges();
-      fetchWorkshop(1);
+      fetchWorkshop();
     });
     document.getElementById("ws-f-custom").addEventListener("change", (e) => {
       state.workshop.filters.customizable = e.target.checked;
       updateFilterBadges();
-      fetchWorkshop(1);
+      fetchWorkshop();
     });
     document.getElementById("ws-f-hide-anime").addEventListener("change", (e) => {
       state.workshop.filters.hideAnime = e.target.checked;
@@ -3605,13 +3762,13 @@
         buildFilterDrawers();
       }
       updateFilterBadges();
-      fetchWorkshop(1);
+      fetchWorkshop();
     });
     document.getElementById("ws-tags-clear").addEventListener("click", () => {
       state.workshop.filters.genres.clear();
       buildFilterDrawers();
       updateFilterBadges();
-      fetchWorkshop(1);
+      fetchWorkshop();
     });
 
     document.getElementById("btn-import").addEventListener("click", (e) => {
@@ -3679,12 +3836,12 @@
 
     const wsSearchInp = document.getElementById("ws-search-input");
     const wsSearchClear = document.getElementById("ws-search-clear");
-    function runDiscoverSearch(pageNum) {
+    function runDiscoverSearch() {
       // Search and Retry mean "ask the site again".
       if (isExternalDiscoverSource(state.discoverSource)) {
-        fetchExternalSource(state.discoverSource, pageNum || 1, true);
+        fetchExternalSource(state.discoverSource, true);
       } else if (state.discoverSource === "workshop") {
-        fetchWorkshop(pageNum || 1, true);
+        fetchWorkshop(true);
       }
     }
 
@@ -3694,35 +3851,20 @@
     wsSearchClear.addEventListener("click", () => {
       wsSearchInp.value = "";
       wsSearchClear.hidden = true;
-      runDiscoverSearch(1);
+      runDiscoverSearch();
     });
-    document.getElementById("ws-btn-search").addEventListener("click", () => runDiscoverSearch(1));
+    document.getElementById("ws-btn-search").addEventListener("click", () => runDiscoverSearch());
     const wsRetryBtn = document.getElementById("ws-btn-retry");
     if (wsRetryBtn) {
-      wsRetryBtn.addEventListener("click", () => runDiscoverSearch(1));
+      wsRetryBtn.addEventListener("click", () => runDiscoverSearch());
     }
-    wsSearchInp.addEventListener("keydown", (e) => { if (e.key === "Enter") runDiscoverSearch(1); });
-    document.getElementById("ws-sort").addEventListener("change", () => fetchWorkshop(1));
-    document.getElementById("ext-sort").addEventListener("change", () => fetchExternalSource("wallhaven", 1));
-    document.getElementById("ext-res").addEventListener("change", () => fetchExternalSource("wallhaven", 1));
-    document.getElementById("ext-hide-anime").addEventListener("change", () => fetchExternalSource("wallhaven", 1));
+    wsSearchInp.addEventListener("keydown", (e) => { if (e.key === "Enter") runDiscoverSearch(); });
+    document.getElementById("ws-sort").addEventListener("change", () => fetchWorkshop());
+    document.getElementById("ext-sort").addEventListener("change", () => fetchExternalSource("wallhaven"));
+    document.getElementById("ext-res").addEventListener("change", () => fetchExternalSource("wallhaven"));
+    document.getElementById("ext-hide-anime").addEventListener("change", () => fetchExternalSource("wallhaven"));
 
-    document.getElementById("ws-prev").addEventListener("click", () => {
-      if (isExternalDiscoverSource(state.discoverSource)) {
-        const ext = state.external[state.discoverSource];
-        if (ext && ext.page > 1) fetchExternalSource(state.discoverSource, ext.page - 1);
-      } else if (state.workshop.page > 1) {
-        fetchWorkshop(state.workshop.page - 1);
-      }
-    });
-    document.getElementById("ws-next").addEventListener("click", () => {
-      if (isExternalDiscoverSource(state.discoverSource)) {
-        const ext = state.external[state.discoverSource];
-        if (ext && ext.page < ext.totalPages) fetchExternalSource(state.discoverSource, ext.page + 1);
-      } else if (state.workshop.page < state.workshop.totalPages) {
-        fetchWorkshop(state.workshop.page + 1);
-      }
-    });
+    wireEndlessGrid();
     document.getElementById("ws-btn-subscribe").addEventListener("click", () => {
       if (state.discoverSource === "free") {
         const item = state.catalog.find((c) => c.id === state.catalogSelectedId);

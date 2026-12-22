@@ -53,6 +53,10 @@ pub struct WorkshopQuery {
     /// When `true`, excludes items tagged `Anime` via Steam's `excludedtags[]` query parameter.
     #[serde(default)]
     pub hide_anime: bool,
+    /// Number the page chose for this request; the answer carries it back, so that an answer to an
+    /// old search is not taken for a new one.
+    #[serde(default)]
+    pub request: u64,
     /// 1-based page number.
     #[serde(default = "default_page")]
     pub page: u32,
@@ -857,6 +861,7 @@ mod tests {
     #[test]
     fn builds_encoded_workshop_browse_url() {
         let q = WorkshopQuery {
+            request: 0,
             sort: "trend".into(),
             search: "cyberpunk cat".into(),
             wallpaper_type: "Scene".into(),
@@ -875,6 +880,7 @@ mod tests {
         assert!(!url.contains("excludedtags"));
 
         let q_no_anime = WorkshopQuery {
+            request: 0,
             hide_anime: true,
             ..q
         };
@@ -887,6 +893,7 @@ mod tests {
     fn parses_escaped_steam_ssr_workshop_json() {
         let sample = r#"window.__SSR = "{\"eresult\":1,\"current_page\":1,\"total_pages\":50,\"total_count\":1500,\"results\":[{\"publishedfileid\":\"3085606089\",\"title\":\"Stray Feline\",\"short_description\":\"Cat in rain\",\"preview_url\":\"https://images.steamusercontent.com/ugc/1/2/\",\"file_size\":\"41943040\",\"subscriptions\":9500,\"tags\":[{\"tag\":\"Scene\",\"display_name\":\"Scene\"},{\"tag\":\"2560 x 1440\",\"display_name\":\"2560 x 1440\"},{\"tag\":\"Everyone\",\"display_name\":\"Everyone\"}]},{\"publishedfileid\":\"9999999999\",\"title\":\"Anime Test\",\"short_description\":\"Test\",\"preview_url\":\"\",\"file_size\":\"1000\",\"subscriptions\":10,\"tags\":[{\"tag\":\"Scene\",\"display_name\":\"Scene\"},{\"tag\":\"Anime\",\"display_name\":\"Anime\"}]}]}";"#;
         let q = WorkshopQuery {
+            request: 0,
             sort: "trend".into(),
             search: String::new(),
             wallpaper_type: String::new(),

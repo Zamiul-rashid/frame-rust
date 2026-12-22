@@ -132,6 +132,10 @@ The **Discover** tab has these sources. All of them need an internet connection.
 | **Wallsflow** | Animated wallpapers, **browse only** | Personal use |
 | **Free Catalog** | Small web wallpapers that come with the app | MIT |
 
+The list goes on as you scroll; there are no page buttons. The top bar says how many are
+shown. If a further page cannot be loaded, press **Retry** at the end of the list; what is
+already there stays.
+
 **Download & Apply** saves the wallpaper to your library and shows it. On **Wallsflow**, press
 **Open on Wallsflow**, download the file in your browser, then add it with **Import**.
 

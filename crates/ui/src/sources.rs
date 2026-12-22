@@ -64,6 +64,10 @@ pub struct ExternalSourceQuery {
     /// When `true`, hides the Anime category on Wallhaven.
     #[serde(default)]
     pub hide_anime: bool,
+    /// Number the page chose for this request; the answer carries it back, so that an answer to an
+    /// old search is not taken for a new one.
+    #[serde(default)]
+    pub request: u64,
     /// 1-based page number.
     #[serde(default = "default_page")]
     pub page: u32,
@@ -141,6 +145,8 @@ pub struct ExternalSourcePageResult {
     pub items: Vec<ExternalWallpaperItem>,
     /// Optional error message if the request failed.
     pub error: Option<String>,
+    /// [`ExternalSourceQuery::request`] of the query this answers.
+    pub request: u64,
 }
 
 /// Base directory storing wallpapers downloaded from free keyless external sources.
@@ -180,9 +186,10 @@ pub fn fetch_external_source_page(
         other => Err(format!("Unsupported external source `{other}`")),
     };
 
-    match res {
+    let mut result = match res {
         Ok(ok) => ok,
         Err(err) => ExternalSourcePageResult {
+            request: 0,
             source,
             page,
             total_pages: 1,
@@ -190,7 +197,9 @@ pub fn fetch_external_source_page(
             items: Vec::new(),
             error: Some(err),
         },
-    }
+    };
+    result.request = query.request;
+    result
 }
 
 /// Downloads an external free wallpaper into `%LOCALAPPDATA%\frame-rust\downloads\<slug>\`,
@@ -485,6 +494,7 @@ fn parse_wallhaven_response(
     }
 
     Ok(ExternalSourcePageResult {
+        request: 0,
         source: "wallhaven".to_string(),
         page,
         total_pages,
@@ -615,6 +625,7 @@ fn parse_nasa_response(
     }
 
     Ok(ExternalSourcePageResult {
+        request: 0,
         source: "nasa".to_string(),
         page,
         total_pages,
@@ -724,6 +735,7 @@ fn parse_wikimedia_response(
         .and_then(Value::as_object);
     let Some(pages) = pages_obj else {
         return Ok(ExternalSourcePageResult {
+            request: 0,
             source: "wikimedia".to_string(),
             page,
             total_pages: page,
@@ -833,6 +845,7 @@ fn parse_wikimedia_response(
     let total_count = items.len() as u64;
 
     Ok(ExternalSourcePageResult {
+        request: 0,
         source: "wikimedia".to_string(),
         page,
         total_pages,
@@ -958,6 +971,7 @@ fn parse_motionbgs_html(
     }
 
     Ok(ExternalSourcePageResult {
+        request: 0,
         source: "motionbgs".to_string(),
         page,
         total_pages,
@@ -1066,6 +1080,7 @@ fn parse_wallsflow_html(
     }
 
     Ok(ExternalSourcePageResult {
+        request: 0,
         source: "wallsflow".to_string(),
         page,
         total_pages,
@@ -1281,6 +1296,7 @@ fn pagination_max_page(html: &str, base: &str) -> u32 {
 
 fn empty_external_page(source: &str, page: u32) -> ExternalSourcePageResult {
     ExternalSourcePageResult {
+        request: 0,
         source: source.to_string(),
         page,
         total_pages: page.saturating_sub(1).max(1),
@@ -1820,6 +1836,15 @@ mod tests {
             <a href="https://wallsflow.com/live-wallpapers/page/4/">4</a>
             <a href="https://wallsflow.com/live-wallpapers/page/147/">147</a>"#;
         assert_eq!(pagination_max_page(html, WALLSFLOW_PAGES), 147);
+    }
+
+    #[test]
+    fn an_answer_carries_the_number_of_its_request() {
+        let query: ExternalSourceQuery =
+            serde_json::from_str(r#"{"source":"nowhere","request":7}"#).expect("query");
+        let answer = fetch_external_source_page(&query, &BTreeSet::new());
+        assert!(answer.error.is_some());
+        assert_eq!(answer.request, 7);
     }
 
     #[test]

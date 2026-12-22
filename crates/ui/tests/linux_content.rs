@@ -335,6 +335,7 @@ fn isolated_live_services() {
     let none = BTreeSet::new();
     let page = fetch_workshop_page(
         &WorkshopQuery {
+            request: 0,
             sort: "trend".into(),
             search: String::new(),
             wallpaper_type: String::new(),
@@ -358,6 +359,7 @@ fn isolated_live_services() {
     for source in ["wallhaven", "nasa", "wikimedia"] {
         let result = fetch_external_source_page(
             &ExternalSourceQuery {
+                request: 0,
                 source: source.into(),
                 search: String::new(),
                 sort: if source == "wallhaven" {

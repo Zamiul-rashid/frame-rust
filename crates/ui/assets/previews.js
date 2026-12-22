@@ -1,6 +1,7 @@
 /**
  * Loads the remote preview pictures of the Discover grid: only for cards in or near view, a few
- * at a time per host, with one retry, and revealing the first screenful in one go.
+ * at a time per host, with one retry, revealing the first screenful in one go. In a long list,
+ * cards far from the view give their pictures up.
  */
 (function () {
   "use strict";
@@ -12,10 +13,14 @@
   const STALL_MS = 20000;
   /** The first screenful waits this long for its slowest picture. */
   const HOLD_MS = 1000;
+  /** Pictures kept beyond this many are those in or near the view; the others are let go. */
+  const KEEP = 150;
 
   /** Cards of one render of the grid, keyed by their element. */
   const jobs = new WeakMap();
   const hosts = new Map();
+  /** Cards that have their picture, the longest unseen first. */
+  const loaded = new Set();
   let observer = null;
   let group = null;
 
@@ -31,7 +36,6 @@
       // The user moved to another page: ask again only if this card comes back.
       if (!job.card.isConnected) {
         job.state = "idle";
-        observer.observe(job.card);
         continue;
       }
       host.busy += 1;
@@ -100,17 +104,48 @@
   function show(job) {
     job.card.classList.remove("is-loading");
     job.card.classList.toggle("is-broken", job.state === "failed");
-    if (job.state === "done") job.done(job.img);
+    // A card that was forgotten while its picture was on the way is not kept.
+    if (job.state !== "done" || jobs.get(job.card) !== job) return;
+    job.done(job.img);
+    loaded.add(job);
+    trim();
+  }
+
+  /** Takes the picture from cards far from the view, once there are many. */
+  function trim() {
+    for (const job of loaded) {
+      if (loaded.size <= KEEP) break;
+      if (job.near) continue;
+      loaded.delete(job);
+      job.state = "idle";
+      job.tries = 0;
+      job.img.removeAttribute("src");
+      job.drop();
+      job.card.classList.add("is-loading");
+      // Still observed: coming back near it loads it again, from the cache.
+      observer.unobserve(job.card);
+      observer.observe(job.card);
+    }
   }
 
   function onIntersect(entries) {
-    const near = entries.filter((e) => e.isIntersecting && jobs.get(e.target));
+    const near = [];
+    for (const entry of entries) {
+      const job = jobs.get(entry.target);
+      if (!job) continue;
+      job.near = entry.isIntersecting;
+      if (job.near) {
+        near.push(entry);
+        // Seen again: let go of this one last.
+        if (loaded.delete(job)) loaded.add(job);
+      }
+    }
+    trim();
     if (near.length === 0) return;
     // The first cards that come into view are revealed together.
     const first = group && group.open ? group : null;
     for (const entry of near) {
       const job = jobs.get(entry.target);
-      observer.unobserve(entry.target);
       if (job.state !== "idle") continue;
       const root = entry.rootBounds;
       const rect = entry.boundingClientRect;
@@ -140,11 +175,22 @@
      * Loads `url` into `img` once `card` is near the view, then calls `done(img)`. The card
      * carries `is-loading` until then and `is-broken` if the picture cannot be had.
      */
-    add(card, img, url, done) {
-      const job = { card, img, url, done, state: "idle", tries: 0, visible: false };
+    add(card, img, url, done, drop = () => {}) {
+      const job = { card, img, url, done, drop, state: "idle", tries: 0, visible: false, near: false };
       jobs.set(card, job);
       card.classList.add("is-loading");
       observer.observe(card);
+    },
+
+    /** Stops watching cards that will not be shown again. */
+    forget(cards) {
+      for (const card of cards) {
+        const job = jobs.get(card);
+        if (!job) continue;
+        observer.unobserve(card);
+        loaded.delete(job);
+        jobs.delete(card);
+      }
     },
 
     /** Asks once more for a picture that failed. */
