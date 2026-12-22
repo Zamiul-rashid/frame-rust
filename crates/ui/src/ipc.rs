@@ -385,6 +385,12 @@ pub enum UiRequest {
         /// What the picker asks for.
         action: crate::browse::PickerAction,
     },
+    /// A folder or several files dropped onto the window; the page cannot send this.
+    #[serde(skip_deserializing)]
+    PickerDrop {
+        /// Dropped paths.
+        paths: Vec<String>,
+    },
 }
 
 fn default_true_ipc() -> bool {

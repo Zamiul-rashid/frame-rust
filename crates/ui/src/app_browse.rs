@@ -1,7 +1,7 @@
 //! [`UiApp`] side of the Browse Folder picker: the folder dialog, the scan thread, the
 //! `window.__framePicker` messages to `picker.js`, and adding the ticked items.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::UiApp;
 use crate::browse::{self, FileRole, FoundItem, PickerAction, ScanLimits, ScanReport};
 use crate::i18n::tr_or;
-use crate::ipc::UiToast;
+use crate::ipc::{UiRequest, UiToast};
 use crate::protocol::UI_ORIGIN;
 use crate::window::pick_folder_dialog;
 
@@ -53,6 +53,16 @@ impl PickerState {
     }
 }
 
+/// The request for files dropped onto the window: the picker for a folder or several
+/// files, the direct import for one file.
+pub(super) fn drop_request(paths: Vec<String>) -> UiRequest {
+    if browse::opens_picker(&paths) {
+        UiRequest::PickerDrop { paths }
+    } else {
+        UiRequest::ImportDroppedPaths { paths }
+    }
+}
+
 impl UiApp {
     fn push_picker(&self, message: &Value) {
         if let Some(session) = &self.session {
@@ -83,6 +93,24 @@ impl UiApp {
             }
             PickerAction::Add { session, ids } => self.add_picked(session, &ids),
         }
+    }
+
+    /// Opens the picker on dropped files and folders; archives are unpacked as before.
+    pub(super) fn open_dropped(&mut self, paths: Vec<String>) {
+        let (archives, others): (Vec<String>, Vec<String>) = paths
+            .into_iter()
+            .partition(|p| browse::is_archive(Path::new(p)));
+        if !archives.is_empty() {
+            self.handle_ipc(UiRequest::ImportDroppedPaths { paths: archives });
+        }
+        if others.is_empty() {
+            return;
+        }
+        let shown = match others.as_slice() {
+            [one] => one.clone(),
+            _ => String::new(),
+        };
+        self.start_scan(others.into_iter().map(PathBuf::from).collect(), shown);
     }
 
     fn start_scan(&mut self, inputs: Vec<PathBuf>, folder: String) {
