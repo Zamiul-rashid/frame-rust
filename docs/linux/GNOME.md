@@ -13,16 +13,21 @@ Without the extension the worker refuses to start (it would otherwise show up as
 
 ## Prerequisites
 
-- Ubuntu 26.04 (GNOME Shell 50) on Wayland is the primary target. GNOME 46 (Ubuntu 24.04) is the
-  floor and works with documented limits. GNOME 47–49 are declared in the extension metadata but
-  untested. X11 sessions are out of scope.
+- Ubuntu 26.04 (GNOME Shell 50) on Wayland is the primary target. The extension declares GNOME
+  46 to 51. GNOME 46 (Ubuntu 24.04) is the floor and works with documented limits. GNOME 51
+  (Ubuntu 26.10) passed tests in a virtual machine with software rendering, with one open
+  problem (see "Known limits"). GNOME 47–49 are untested. X11 sessions are out of scope.
 - A Vulkan-capable GPU and driver (`vulkaninfo --summary` lists a device).
 - The `gnome-extensions` tool (package `gnome-shell`, normally preinstalled).
 - To build from source: see [Build prerequisites](MANUAL_TESTS.md#build-prerequisites) (`libwayland-dev` is needed for the Wayland client).
 
 ## Install the extension
 
-From the repository root:
+The `.deb` package already contains the extension. After installing it, log out and back in, then
+press **Enable** in the app's notice (or use `gnome-extensions enable` below). See the
+[user guide](USER_GUIDE.md#install).
+
+To install it by hand from a source checkout instead, run from the repository root:
 
 ```bash
 gnome-extensions pack --extra-source=LICENSE linux/gnome-shell-extension/frame-rust@zamiul-rashid.github.io
@@ -150,6 +155,9 @@ cargo run -p frame-tools --release -- run-video path/to/picture.png --seconds 30
 
 ## Uninstall
 
+A packaged install is removed with `sudo apt remove frame-rust`. A copy installed by hand is in
+your home folder and takes precedence over the package's copy. Remove a hand-installed copy with:
+
 ```bash
 gnome-extensions disable frame-rust@zamiul-rashid.github.io
 gnome-extensions uninstall frame-rust@zamiul-rashid.github.io
@@ -164,7 +172,7 @@ Log out and in to unload it from a running session.
 | `frame-rust GNOME Shell extension is not installed or not enabled: see docs/linux/GNOME.md` (`GnomeExtensionMissing`) | The extension is not installed, not enabled, was installed after the session started (log out and in), runs a different protocol version, or the worker could not call `Register()`. Check `gnome-extensions info frame-rust@zamiul-rashid.github.io` and `journalctl --user -b /usr/bin/gnome-shell`. |
 | A normal window titled `frame-rust-wallpaper@<monitor>` is visible, in Alt-Tab or on the dash | The extension is off, was restarted and the worker has not re-registered yet, or it did not adopt the window (for example, it is not registered). Check `gnome-extensions info`, stop the worker, enable the extension, and run it again. |
 | `Wayland error: ...` on start | No reachable Wayland display. frame-rust needs `WAYLAND_DISPLAY` from a GNOME Wayland session; X11 sessions are not supported. |
-| `this Wayland compositor is not supported on Linux yet` | `XDG_CURRENT_DESKTOP` does not contain `GNOME`. Only GNOME is supported in this slice. |
+| `this Wayland compositor is not supported on Linux yet` | The compositor has no `wlr-layer-shell` and `XDG_CURRENT_DESKTOP` does not contain `GNOME`. |
 | `--span` shows one copy of the wallpaper per monitor | Span is not implemented on Linux yet; the worker logs a warning and uses one window per monitor. |
 
 ## Known limits
@@ -197,6 +205,10 @@ Log out and in to unload it from a running session.
   clicked, dragged and right-clicked, and focusing them does not pause the wallpaper. Not
   verified on real hardware or on GNOME 46 with desktop icons.
 - GNOME 47–49 are untested. NVIDIA and real KMS (non-virtual) outputs are untested.
+- On GNOME 51 a scene wallpaper can get stuck after one kind of monitor layout change (being
+  fixed).
+- While the manager's **Default display** is set to one display, **All Displays** and **Clone**
+  cover only that display.
 - While rendering, the worker wakes about 125 times per second (it waits for Wayland events in 8 ms slices so it never competes with the Vulkan presenter for the socket); 20 times while every monitor is paused.
 - Span (one wallpaper stretched over all monitors) is not implemented.
 
