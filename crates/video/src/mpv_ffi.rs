@@ -370,7 +370,7 @@ impl MpvLibrary {
         for candidate in &candidates {
             // SAFETY: Loading a user-supplied or system `libmpv` DLL via `libloading::Library::new`.
             // We validate ABI major version and all required symbol names immediately below.
-            match unsafe { Library::new(candidate) } {
+            match unsafe { open_library(candidate) } {
                 Ok(lib) => {
                     return Self::from_library(lib, candidate.clone()).map(Arc::new);
                 }
@@ -503,6 +503,37 @@ impl MpvLibrary {
             .to_string_lossy()
             .into_owned()
     }
+}
+
+/// Opens `path` with the default flags of `LoadLibraryExW`.
+///
+/// # Safety
+/// As [`Library::new`]: the library's initialization routines run.
+#[cfg(windows)]
+unsafe fn open_library(path: &Path) -> std::result::Result<Library, libloading::Error> {
+    // SAFETY: forwarded to the caller.
+    unsafe { Library::new(path) }
+}
+
+/// `RTLD_NODELETE` from `<dlfcn.h>` (glibc and musl): `dlclose` never unmaps the library.
+#[cfg(target_os = "linux")]
+const RTLD_NODELETE: c_int = 0x1000;
+
+/// Opens `path` so that it stays mapped until the process exits.
+///
+/// libmpv runs its built-in scripts (`lua/stats`, `lua/console`, ...) on detached threads, which
+/// are still returning through libmpv's code after `mpv_terminate_destroy` has come back.
+/// Unmapping the library on the last drop of [`MpvLibrary`] would crash them.
+///
+/// # Safety
+/// As [`Library::new`]: the library's initialization routines run.
+#[cfg(target_os = "linux")]
+unsafe fn open_library(path: &Path) -> std::result::Result<Library, libloading::Error> {
+    use libloading::os::unix::{Library as UnixLibrary, RTLD_LAZY, RTLD_LOCAL};
+
+    let flags = RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE;
+    // SAFETY: forwarded to the caller.
+    unsafe { UnixLibrary::open(Some(path), flags) }.map(Library::from)
 }
 
 /// Resolves the five render-API symbols; all must be present or the API counts as absent.
@@ -873,6 +904,40 @@ fn to_cstring(s: &str) -> Result<CString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs in a child process: any other test holding libmpv would keep it mapped anyway.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn libmpv_stays_mapped_after_the_last_drop() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "mpv_ffi::tests::unload_child", "--ignored"])
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run by libmpv_stays_mapped_after_the_last_drop"]
+    fn unload_child() {
+        /// `RTLD_NOLOAD` from `<dlfcn.h>`: succeeds only if the library is already mapped.
+        const RTLD_NOLOAD: c_int = 4;
+
+        let Ok(lib) = MpvLibrary::load(None) else {
+            eprintln!("SKIPPED: libmpv is not installed");
+            return;
+        };
+        let path = lib.loaded_path().to_owned();
+        drop(lib);
+        let flags = libloading::os::unix::RTLD_NOW | RTLD_NOLOAD;
+        // SAFETY: `RTLD_NOLOAD` loads nothing, so no initialization routine runs.
+        let mapped = unsafe { libloading::os::unix::Library::open(Some(&path), flags) };
+        assert!(mapped.is_ok(), "libmpv was unmapped: {mapped:?}");
+    }
 
     #[test]
     fn candidate_dll_paths_respects_explicit_override_first() {
