@@ -622,6 +622,7 @@
   "picker.tick": "选择",
   "picker.ticked": "✓ 已选择",
   "picker.add": "将 {count} 个添加到库",
+  "picker.addNone": "添加到库",
   "picker.tooLarge": "文件过大，无法在此播放。仍可添加。",
   "picker.noPlayback": "此格式无法在此播放。仍可添加。",
   "picker.itemLimit": "仅显示前 {count} 个壁纸。请选择更小的文件夹以查看其余内容。",

@@ -287,7 +287,9 @@
 
   function update() {
     const count = view.ticked.size;
-    view.add.textContent = t("picker.add", "Add {count} to library", { count });
+    view.add.textContent = count
+      ? t("picker.add", "Add {count} to library", { count })
+      : t("picker.addNone", "Add to library");
     view.add.disabled = count === 0;
     view.selectAll.disabled = !view.items.some((i) => !i.inLibrary);
     view.clear.disabled = count === 0;

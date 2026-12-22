@@ -677,6 +677,7 @@
   "picker.tick": "Seç",
   "picker.ticked": "✓ Seçildi",
   "picker.add": "{count} öğeyi kitaplığa ekle",
+  "picker.addNone": "Kitaplığa ekle",
   "picker.tooLarge": "Burada oynatmak için fazla büyük. Yine de eklenebilir.",
   "picker.noPlayback": "Bu biçim burada oynatılamıyor. Yine de eklenebilir.",
   "picker.itemLimit": "İlk {count} duvar kağıdı gösteriliyor. Kalanlar için daha küçük bir klasör seçin.",
