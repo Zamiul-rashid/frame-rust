@@ -2357,3 +2357,163 @@ html[data-platform="linux"] .header-tab-row {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ── Glass theme ─────────────────────────────────────────────────────────────
+ * The running wallpaper, blurred once and dimmed, is the window's backdrop; every pane is a
+ * translucent sheet over it. The page draws this itself, so it is the same in WebView2 and
+ * WebKitGTK and needs no compositor blur. `backdrop-filter` is only used on small floating
+ * surfaces, never on a scrolling pane.
+ */
+:root {
+  --ink: #0d0f13;
+  --mica-base: #0d0f13;
+  --header-bg: transparent;
+  --layer-surface: transparent;
+  --glass: rgba(20, 23, 29, 0.58);
+  --glass-raised: rgba(255, 255, 255, 0.055);
+  --glass-float: rgba(24, 27, 34, 0.78);
+  --glass-edge: rgba(255, 255, 255, 0.09);
+  --glass-light: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  --r-pane: 14px;
+  --r-card: 10px;
+  --r-ctl: 8px;
+
+  --card-fill: rgba(255, 255, 255, 0.05);
+  --control-fill: rgba(255, 255, 255, 0.075);
+  --control-hover: rgba(255, 255, 255, 0.13);
+  --control-pressed: rgba(255, 255, 255, 0.05);
+  --input-fill: rgba(0, 0, 0, 0.28);
+  --input-focus: rgba(0, 0, 0, 0.4);
+  --stroke-subtle: rgba(255, 255, 255, 0.07);
+  --stroke-card: rgba(255, 255, 255, 0.08);
+  --stroke-top: rgba(255, 255, 255, 0.13);
+  --stroke-strong: rgba(255, 255, 255, 0.2);
+  --stroke-input-bottom: rgba(255, 255, 255, 0.08);
+  --text-primary: #f3f5f7;
+  --text-secondary: rgba(236, 240, 245, 0.8);
+  --text-tertiary: rgba(228, 234, 242, 0.62);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-backdrop { position: fixed; inset: 0; z-index: 0; overflow: hidden; background: var(--ink); pointer-events: none; }
+.app-backdrop i {
+  position: absolute; inset: -80px; background-size: cover; background-position: center;
+  filter: blur(48px) saturate(1.3) brightness(1.3); opacity: 0; transition: opacity 700ms ease;
+}
+.app-backdrop i.is-on { opacity: 0.85; }
+.app-backdrop::after { content: ""; position: absolute; inset: 0; background: rgba(17, 19, 24, 0.66); }
+
+.app-shell { position: relative; z-index: 1; background: transparent; }
+.content-frame { background: transparent; }
+
+/* Header: pill tabs on one glass bar */
+.we-header { background: transparent; border-bottom: none; padding: 10px 10px 0; }
+.header-tab-row {
+  height: 50px; align-items: center; padding: 0 8px; border-radius: var(--r-pane);
+  background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--glass-light);
+}
+/* Rounded corners make WebKit clip both axes, which would hide the Import menu. */
+.header-tab-row, html[data-platform="linux"] .header-tab-row { overflow: visible; }
+.header-right-bar { align-items: center; }
+.header-controls { padding-bottom: 0; }
+.folder-tabs { align-items: center; gap: 2px; }
+.folder-tab, .folder-tab.is-active { height: 34px; padding: 0 14px; border-radius: 9px; border: 1px solid transparent; font-size: 13.5px; }
+.folder-tab { background: transparent; transition: background 160ms var(--ease-out), color 160ms var(--ease-out); }
+.folder-tab:hover { background: rgba(255, 255, 255, 0.07); }
+.folder-tab.is-active { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.1); color: #fff; box-shadow: var(--glass-light); }
+.folder-tab.is-active svg { color: var(--accent); }
+.util-tab { height: 34px; border-radius: 9px; font-size: 13.5px; }
+.live-pill { height: 32px; padding: 0 12px; border-radius: 99px; background: rgba(0, 0, 0, 0.24); }
+.transport-group { gap: 2px; }
+.transport-group .win-icon-btn { width: 32px; height: 32px; border-radius: 99px; background: transparent; border-color: transparent; }
+.transport-group .win-icon-btn:hover:not(:disabled) { background: var(--control-hover); }
+
+/* Panes */
+.view-split { gap: 10px; padding: 10px 10px 0; }
+.library-pane, .inspector { background: var(--glass); border: 1px solid var(--glass-edge); border-radius: var(--r-pane); box-shadow: var(--glass-light); overflow: hidden; }
+.inspector { overflow-y: auto; }
+.command-bar { background: transparent; padding: 10px 12px; }
+.filter-drawer { background: rgba(0, 0, 0, 0.16); }
+.grid-scroll { padding: 12px; }
+.wallpaper-grid { gap: 12px; }
+.statusbar { background: transparent; border-top: none; height: 32px; padding: 0 22px; color: var(--text-secondary); }
+.view-scroll { padding-top: 22px; }
+.page-subtitle, .discover-free-note { color: var(--text-secondary); }
+
+/* Controls */
+.win-btn, .win-btn-accent, .win-icon-btn, .win-select, .win-chip, .filter-toggle-btn, .we-search input, .win-input, .yt-url-input, .win-pivot, .density-group { border-radius: var(--r-ctl); }
+.win-seg { border-radius: 6px; }
+.win-seg.is-active { background: rgba(255, 255, 255, 0.15); }
+.win-btn, .win-btn-accent, .win-icon-btn, .win-chip, .filter-toggle-btn { transition: background 140ms ease, border-color 140ms ease, transform 140ms var(--ease-out); }
+.win-btn:active:not(:disabled), .win-btn-accent:active:not(:disabled), .win-icon-btn:active:not(:disabled) { transform: scale(0.97); }
+.win-btn-accent { border-color: transparent; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28); }
+.we-search input:focus, .win-input:focus { border: 1px solid var(--accent); }
+.meta-chip, .rule-badge, .quick-chip, .upd-ver-pill, .kbd-badge { border-radius: 6px; }
+.win-slider::-webkit-slider-thumb { background: #fff; border: none; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45); width: 16px; height: 16px; }
+input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+.we-check input[type="checkbox"], .inline-check input[type="checkbox"] {
+  -webkit-appearance: none; appearance: none; width: 16px; height: 16px; flex-shrink: 0; border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.42); transition: background 120ms ease, border-color 120ms ease;
+}
+.we-check input[type="checkbox"]:checked, .inline-check input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2310131a' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.6 8.4l3 3 5.8-6.4'/%3E%3C/svg%3E") center / 14px no-repeat;
+}
+
+:is(button, input, select, .wp-card, .win-toggle input + span):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Wallpaper tiles */
+.wp-card { border-radius: var(--r-card); border-color: rgba(255, 255, 255, 0.08); background: rgba(0, 0, 0, 0.25); }
+.wp-card-img { transition: transform 420ms var(--ease-out); }
+.wp-card:hover .wp-card-img { transform: scale(1.035); }
+.wp-card.is-selected { box-shadow: 0 0 0 2px var(--accent); }
+.wp-card-footer { padding: 26px 11px 9px; background: linear-gradient(to top, rgba(8, 10, 13, 0.82), rgba(8, 10, 13, 0.35) 60%, transparent); }
+.wp-card-placeholder { background: linear-gradient(150deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.02)); color: var(--text-secondary); flex-direction: column; gap: 8px; padding-bottom: 18px; }
+.card-fav-btn, .insp-fav-btn { border-radius: 99px; background: rgba(12, 14, 18, 0.6); }
+.wp-card-live { position: absolute; left: 9px; top: 9px; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: 99px; background: rgba(10, 12, 16, 0.72); border: 1px solid rgba(255, 255, 255, 0.14); font-size: 11.5px; font-weight: 600; color: #fff; }
+
+/* Inspector, settings, displays */
+.insp-preview-wrap, .monitor-canvas, .display-info-card, .win-card, .win-setting-card, .insp-card, .prop-row, .yt-card, .yt-status-banner, .yt-progress-card { border-radius: var(--r-card); }
+.insp-card, .prop-row { background: var(--glass-raised); border-color: transparent; }
+.win-setting-card, .win-card, .display-info-card, .yt-card, .yt-progress-card, .settings-subnav { background: var(--glass); border-color: var(--glass-edge); }
+.settings-stack { gap: 0; }
+.settings-stack > .win-setting-card { border-radius: 0; border-top-width: 0; }
+.settings-stack > .win-setting-card:first-child { border-top-width: 1px; border-radius: var(--r-card) var(--r-card) 0 0; }
+.settings-stack > .win-setting-card:last-child { border-radius: 0 0 var(--r-card) var(--r-card); }
+.settings-stack > .win-setting-card:only-child { border-radius: var(--r-card); }
+.settings-subnav { border-radius: 11px; }
+.settings-subtab { border-radius: 8px; }
+.settings-subtab.is-active { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.1); }
+.settings-group-label { margin-top: 12px; }
+.monitor-canvas { background: rgba(0, 0, 0, 0.24); }
+.monitor-rect { border-radius: 9px; background: rgba(255, 255, 255, 0.07); }
+.monitor-rect img { opacity: 1; }
+.display-kv { gap: 16px; }
+.display-kv code { text-align: right; min-width: 0; overflow-wrap: anywhere; }
+
+/* Floating surfaces: the only real backdrop blur */
+.import-menu, .ctx-menu, .net-popover, .upd-dialog, .ob-dialog, .confirm-dialog, .drop-overlay-card {
+  background: var(--glass-float); border-color: rgba(255, 255, 255, 0.13); border-radius: 12px;
+  -webkit-backdrop-filter: blur(28px) saturate(1.4); backdrop-filter: blur(28px) saturate(1.4);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45), var(--glass-light);
+}
+.import-item, .ctx-item { border-radius: 8px; }
+.upd-dialog, .ob-dialog { border-radius: 16px; }
+.modal-backdrop { background: rgba(8, 10, 13, 0.5); }
+.ob-head, .ob-body, .ob-foot { background: transparent; }
+.ob-preset-grid, .ob-fps-row, .ob-summary-card { background: rgba(0, 0, 0, 0.2); border-radius: var(--r-card); }
+.ws-guide-banner { background: rgba(255, 255, 255, 0.04); border-left: none; }
+.filter-reset-btn { background: var(--control-fill); color: var(--text-primary); box-shadow: none; }
+.filter-reset-btn:hover:not(:disabled) { background: var(--control-hover); }
+.ws-dl-progress { background: rgba(0, 0, 0, 0.24); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 1ms !important; animation-duration: 1ms !important; }
+  .wp-card:hover .wp-card-img { transform: none; }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .app-backdrop i { display: none; }
+  :root { --glass: #1a1d23; --glass-float: #22262d; }
+}
