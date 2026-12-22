@@ -286,6 +286,11 @@ where
         if media_path.exists() {
             let _ = fs::remove_file(&media_path);
         }
+        // A scraped link can start answering with an error or challenge page and a 200 status.
+        if item.source == "motionbgs" && !is_video_file(&tmp_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err("The server did not send a video file".to_string());
+        }
         fs::rename(&tmp_path, &media_path).map_err(|e| format!("Failed to save download: {e}"))?;
     }
 
@@ -356,6 +361,15 @@ where
         .map_err(|e| format!("Failed to write project.json: {e}"))?;
 
     Ok(dir)
+}
+
+/// Whether the file starts like an MP4 (`ftyp` box) or a WebM (EBML header).
+fn is_video_file(path: &Path) -> bool {
+    let mut head = [0u8; 12];
+    fs::File::open(path)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+        .is_ok()
+        && (&head[4..8] == b"ftyp" || head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]))
 }
 
 // ── Provider 1: Wallhaven API v1 (Keyless SFW) ───────────────────────────────
@@ -1832,6 +1846,21 @@ mod tests {
         assert_eq!(pagination_base(html).as_deref(), Some("/tag:naruto-art/"));
         assert_eq!(pagination_max_page(html, "/tag:naruto-art/"), 7);
         assert_eq!(pagination_max_page(html, "/live-wallpapers/page/"), 147);
+    }
+
+    #[test]
+    fn tells_a_video_download_from_an_error_page() {
+        let path = std::env::temp_dir().join(format!("frame-ui-magic-{}", std::process::id()));
+        for (bytes, video) in [
+            (&b"\0\0\0\x18ftypmp42\0\0"[..], true),
+            (&b"\x1A\x45\xDF\xA3\0\0\0\0\0\0\0\0"[..], true),
+            (&b"<!DOCTYPE html><html>"[..], false),
+            (&b"ftyp"[..], false),
+        ] {
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(is_video_file(&path), video, "{bytes:?}");
+        }
+        let _ = fs::remove_file(&path);
     }
 
     #[test]
