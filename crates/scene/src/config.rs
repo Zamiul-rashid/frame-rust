@@ -1208,7 +1208,13 @@ mod tests {
             items: vec!["c:/wallpapers/a".into()],
         });
         assert!(cfg.hide_wallpaper(Path::new(r"C:\Wallpapers\Extra.mp4")));
-        assert!(!cfg.hide_wallpaper(Path::new("c:/wallpapers/extra.mp4")));
+        // Linux paths keep their case and backslashes.
+        let same = if cfg!(target_os = "linux") {
+            r"C:\Wallpapers\Extra.mp4/"
+        } else {
+            "c:/wallpapers/extra.mp4"
+        };
+        assert!(!cfg.hide_wallpaper(Path::new(same)));
         assert!(cfg.is_hidden(Path::new(r"C:\Wallpapers\Extra.mp4")));
 
         cfg.set_monitor_playlist(
