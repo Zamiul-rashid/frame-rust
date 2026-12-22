@@ -259,10 +259,11 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
     })
     .map_err(|e| crate::host_error(e, parse_str_flag(flag_args, "--monitor")))?;
 
+    // Every player starts muted; the loop unmutes the one that carries the sound.
     let player_cfg = VideoPlayerConfig {
         backend,
         scale_mode,
-        muted: base_muted,
+        muted: true,
         volume,
         speed: if resolved.is_live { 1.0 } else { speed },
         loop_file: !resolved.is_live,
@@ -287,17 +288,12 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
     let mut pending_audio: HashMap<String, bool> = HashMap::new();
     for win in host.windows() {
         let dev = win.monitor().device_name.clone();
-        let is_audio_owner = primary_dev.as_deref() == Some(dev.as_str());
-        let mut cfg = player_cfg.clone();
-        if !is_audio_owner {
-            cfg.muted = true;
-        }
         let player = VideoPlayer::attach_to_window(
             &mpv_lib,
             win,
             win.monitor().bounds.width(),
             win.monitor().bounds.height(),
-            cfg,
+            player_cfg.clone(),
         )
         .map_err(|e| e.to_string())?;
         if let Some(ref ua) = resolved.user_agent {
@@ -339,6 +335,7 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
     let mut loaded_once_on_protocol = false;
     let mut tried_alternate_protocol = false;
     let mut logged_hwdec = false;
+    let mut audio_owner = crate::audio_owner::AudioOwner::default();
     #[cfg(target_os = "linux")]
     let mut load_retries = LoadRetries::default();
     #[cfg(target_os = "linux")]
@@ -381,14 +378,12 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
                     .iter()
                     .find(|w| w.monitor().device_name == added.device_name)
                 {
-                    let mut cfg = player_cfg.clone();
-                    cfg.muted = true; // Additional hot-plugged monitor stays muted to avoid echo.
                     let player = VideoPlayer::attach_to_window(
                         &mpv_lib,
                         win,
                         win.monitor().bounds.width(),
                         win.monitor().bounds.height(),
-                        cfg,
+                        player_cfg.clone(),
                     )
                     .map_err(|e| e.to_string())?;
                     if let Some(ref ua) = resolved.user_agent {
@@ -428,11 +423,15 @@ pub(crate) fn cmd_run_stream(args: &[String]) -> Result<(), String> {
         }
 
         // Poll mpv lifecycle events on every monitor.
+        let audible = audio_owner.update(
+            host.windows(),
+            |name| players.contains_key(name),
+            |name| events.pause_states.get(name).is_some_and(|r| r.is_paused()),
+        );
         for (name, player) in &mut players {
-            let is_audio_owner = primary_dev.as_deref() == Some(name.as_str());
             let should_pause = events.pause_states.get(name).is_some_and(|r| r.is_paused());
             let _ = player.set_paused(should_pause);
-            let _ = player.set_muted(if is_audio_owner { eff_muted } else { true });
+            let _ = player.set_muted(eff_muted || audible != Some(name.as_str()));
 
             for ev in player.drain_events_detailed() {
                 match ev {

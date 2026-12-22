@@ -24,6 +24,7 @@ use frame_web::{
     WebWallpaperConfig, WebWallpaperView, resolve_web_wallpaper_input,
 };
 
+use crate::audio_owner::AudioOwner;
 use crate::{has_flag, install_ctrlc_flag, parse_opt_u64_flag, parse_str_flag, parse_u64_flag};
 
 /// `frame-tools run-web <web-dir-or-html> [options]`
@@ -133,6 +134,10 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
     let render_scale_percent = saved_settings.render_scale_percent;
     let high_perf_gpu = saved_settings.high_perf_gpu;
     let mut views: HashMap<String, WebWallpaperView> = HashMap::new();
+    let mut audio_owner = AudioOwner::default();
+    let audible = audio_owner
+        .update(host.windows(), |_| true, |_| false)
+        .map(str::to_string);
     for win in host.windows() {
         let cfg = WebWallpaperConfig {
             root_dir: root_dir.clone(),
@@ -143,7 +148,7 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
             language: "en-us".to_string(),
             project: project.clone(),
             devtools,
-            muted,
+            muted: muted || audible.as_deref() != Some(&win.monitor().device_name),
             render_scale_percent,
             high_perf_gpu,
             dpi_scale: win.monitor().dpi_x.max(48) as f32 / 96.0,
@@ -191,6 +196,7 @@ pub fn cmd_run_web(args: &[String]) -> Result<(), String> {
         watch_other_audio && !muted,
         max_seconds,
         &stop,
+        audio_owner,
     )?;
 
     // Strict drop order: drop WebView2 controllers BEFORE destroying parent HWNDs!
@@ -506,6 +512,7 @@ fn run_web_event_loop(
     watch_other_audio: bool,
     max_seconds: Option<u64>,
     stop: &Arc<AtomicBool>,
+    mut audio_owner: AudioOwner,
 ) -> Result<(), String> {
     let start = Instant::now();
     let pause_poll_interval = Duration::from_millis(500);
@@ -584,7 +591,7 @@ fn run_web_event_loop(
                             language: "en-us".to_string(),
                             project: project.cloned(),
                             devtools,
-                            muted,
+                            muted: true,
                             render_scale_percent,
                             high_perf_gpu,
                             dpi_scale: added.dpi_x.max(48) as f32 / 96.0,
@@ -599,13 +606,18 @@ fn run_web_event_loop(
                 .as_ref()
                 .is_some_and(OtherAudioMonitor::is_other_app_playing);
             let eff_muted = muted || ev.app_rule_mute || other_audio_active;
+            let audible = audio_owner.update(
+                host.windows(),
+                |name| views.contains_key(name),
+                |name| ev.pause_states.get(name).is_some_and(|r| r.is_paused()),
+            );
             for (name, view) in views.iter_mut() {
                 let _ = view.pump_ipc();
                 let should_pause = ev.pause_states.get(name).is_some_and(|r| r.is_paused());
                 if let Err(err) = view.set_paused(should_pause) {
                     eprintln!("Web pause warning on {name}: {err}");
                 }
-                view.set_muted(eff_muted);
+                view.set_muted(eff_muted || audible != Some(name.as_str()));
             }
 
             // Lazily start WASAPI loopback / SMTC even if `project.json` omitted

@@ -1,6 +1,8 @@
 //! Developer CLI utilities (desktop embedding probes, GPU swapchain
 //! benchmarks, Phase 1 animated color runner, Phase 2 video runner, and future format tools).
 
+#[cfg(any(windows, target_os = "linux"))]
+mod audio_owner;
 #[cfg(target_os = "linux")]
 mod linux;
 mod live2d;
@@ -1007,10 +1009,11 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     })
     .map_err(|e| host_error(e, parse_str_flag(flag_args, "--monitor")))?;
 
+    // Every player starts muted; the loop unmutes the one that carries the sound.
     let player_cfg = VideoPlayerConfig {
         backend,
         scale_mode,
-        muted,
+        muted: true,
         volume,
         speed,
         loop_file: true,
@@ -1067,6 +1070,7 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
     let mut last_pause_check = Instant::now();
     let mut logged_stats = false;
     let mut was_all_paused = false;
+    let mut audio_owner = audio_owner::AudioOwner::default();
 
     while !stop.load(Ordering::Acquire) {
         if let Some(secs) = max_seconds
@@ -1125,13 +1129,18 @@ fn cmd_run_video(args: &[String]) -> Result<(), String> {
         let eff_muted = muted || events.app_rule_mute || other_audio_active;
         #[cfg(target_os = "linux")]
         first_frame.poll(&players)?;
+        let audible = audio_owner.update(
+            host.windows(),
+            |name| players.contains_key(name),
+            |name| events.pause_states.get(name).is_some_and(|r| r.is_paused()),
+        );
         for (name, player) in &mut players {
             let _ = player.drain_events();
             let should_pause = events.pause_states.get(name).is_some_and(|r| r.is_paused());
             if let Err(err) = player.set_paused(should_pause) {
                 eprintln!("Pause update warning on {name}: {err}");
             }
-            let _ = player.set_muted(eff_muted);
+            let _ = player.set_muted(eff_muted || audible != Some(name.as_str()));
         }
 
         if !logged_stats && start.elapsed() >= Duration::from_millis(1200) {
@@ -1219,13 +1228,17 @@ fn run_media_with_builtin_webview(
     };
     let vol_norm = (volume / 100.0).clamp(0.0, 1.0);
     let mut views: HashMap<String, frame_web::MediaWallpaperView> = HashMap::new();
+    let mut audio_owner = audio_owner::AudioOwner::default();
+    let audible = audio_owner
+        .update(host.windows(), |_| true, |_| false)
+        .map(str::to_string);
     for win in host.windows() {
         let cfg = frame_web::MediaWallpaperConfig {
             media_path: media_path.to_path_buf(),
             width: win.monitor().bounds.width(),
             height: win.monitor().bounds.height(),
             object_fit: object_fit.to_string(),
-            muted: muted || synthetic,
+            muted: muted || synthetic || audible.as_deref() != Some(&win.monitor().device_name),
             volume: vol_norm,
             speed,
         };
@@ -1285,7 +1298,7 @@ fn run_media_with_builtin_webview(
                         width: win.monitor().bounds.width(),
                         height: win.monitor().bounds.height(),
                         object_fit: object_fit.to_string(),
-                        muted: muted || synthetic,
+                        muted: true,
                         volume: vol_norm,
                         speed,
                     };
@@ -1299,10 +1312,15 @@ fn run_media_with_builtin_webview(
             .as_ref()
             .is_some_and(OtherAudioMonitor::is_other_app_playing);
         let eff_muted = muted || synthetic || events.app_rule_mute || other_audio_active;
+        let audible = audio_owner.update(
+            host.windows(),
+            |name| views.contains_key(name),
+            |name| events.pause_states.get(name).is_some_and(|r| r.is_paused()),
+        );
         for (name, view) in &mut views {
             let should_pause = events.pause_states.get(name).is_some_and(|r| r.is_paused());
             view.set_paused(should_pause);
-            view.set_muted(eff_muted);
+            view.set_muted(eff_muted || audible != Some(name.as_str()));
         }
         if !did_post_load_trim && start.elapsed() >= Duration::from_secs(4) {
             did_post_load_trim = true;
