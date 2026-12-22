@@ -1452,6 +1452,9 @@ html, body {
   gap: 8px;
 }
 
+/* Seven sources do not fit one row at the minimum window width: let the pivot wrap instead. */
+#discover-source-pivot { max-width: 100%; }
+
 .discover-command-bar {
   flex-wrap: wrap;
   row-gap: 7px;
