@@ -53,6 +53,24 @@ const TUNING_OPTIONS: [(&str, &str); 23] = [
 /// chosen by [`hwdec_for`].
 const BACKEND_OPTIONS: [(&str, &str); 2] = [("vo", "libmpv"), ("dither-depth", "no")];
 
+/// The `ao` list. Neither mpv's `pipewire` output nor ALSA's default PCM on a PipeWire system is
+/// safe without a server: `libpipewire` can then deadlock in `pw_thread_loop_stop` while it
+/// gives up, hanging the player. With `pipewire-pulse` installed only `pulse`, which fails
+/// cleanly, is used; elsewhere `alsa` is the fallback for systems without a sound server.
+const fn audio_outputs(has_pipewire_pulse: bool) -> &'static str {
+    if has_pipewire_pulse {
+        "pulse"
+    } else {
+        "pulse,alsa"
+    }
+}
+
+/// Whether `program` is in one of the directories of `PATH`.
+fn installed(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+}
+
 /// Returns the `hwdec` option: VA-API/NVDEC decoding with EGL interop where the driver allows
 /// (`auto-safe`, with a software fallback), or `no` for the `software` backend. The other
 /// Windows-only `MpvRenderBackend` variants (D3D11 modes) are ignored on Linux.
@@ -110,6 +128,10 @@ fn configure(handle: &MpvHandle, config: &VideoPlayerConfig) -> Result<()> {
     }
     for (opt, val) in BACKEND_OPTIONS {
         handle.set_option_string(opt, val)?;
+    }
+    let outputs = audio_outputs(installed("pipewire-pulse"));
+    if let Err(error) = handle.set_option_string("ao", outputs) {
+        tracing::debug!(%error, "keeping mpv's default audio outputs");
     }
     handle.set_option_string("hwdec", hwdec_for(config.backend))?;
     handle.set_option_string("loop-file", if config.loop_file { "inf" } else { "no" })?;
@@ -212,6 +234,12 @@ mod tests {
             assert_eq!(get("cache"), cache);
             assert_eq!(get("aid") == "no", stream_mode);
         }
+    }
+
+    #[test]
+    fn no_output_can_load_libpipewire_where_pipewire_pulse_serves() {
+        assert_eq!(audio_outputs(true), "pulse");
+        assert_eq!(audio_outputs(false), "pulse,alsa");
     }
 
     #[test]

@@ -9,6 +9,8 @@
 
 use std::io;
 use std::num::NonZero;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -152,6 +154,23 @@ impl Source for Feed {
     }
 }
 
+/// Whether opening the default PCM cannot hang: `libpipewire`, which `pipewire-alsa` uses, can
+/// deadlock while giving up on a server that is not there, so where PipeWire is installed its
+/// socket has to accept a connection first.
+fn safe_to_open() -> bool {
+    let env = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    let installed = env("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|d| d.join("pipewire").is_file()));
+    if !installed {
+        return true;
+    }
+    let dir = env("PIPEWIRE_RUNTIME_DIR").or_else(|| env("XDG_RUNTIME_DIR"));
+    let remote = env("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into());
+    // `join` keeps an absolute remote as it is.
+    let socket = dir.map_or_else(|| PathBuf::from(&remote), |d| Path::new(&d).join(&remote));
+    UnixStream::connect(socket).is_ok()
+}
+
 /// Opens the default PCM only: probing other devices while the server is down could grab the
 /// hardware itself.
 fn open(failed: &Arc<AtomicBool>) -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
@@ -176,7 +195,12 @@ fn supervise(signal: &Signal, source: &Arc<Mutex<MixerSource>>) {
     let mut lost = false;
     while !signal.stopped() {
         let failed = Arc::new(AtomicBool::new(false));
-        match open(&failed) {
+        let attempt = if safe_to_open() {
+            open(&failed).map_err(|e| e.to_string())
+        } else {
+            Err("PipeWire is not running".to_owned())
+        };
+        match attempt {
             Ok(sink) => {
                 let pulled = Arc::new(AtomicU64::new(0));
                 sink.mixer()
