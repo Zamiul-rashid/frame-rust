@@ -11431,6 +11431,80 @@ mod tests {
     }
 
     #[test]
+    fn unnamed_object_before_a_parented_layer_keeps_the_parent_transform() {
+        let cfg = GpuContextConfig::default();
+        let instance = GpuContext::create_instance(cfg);
+        let gpu = GpuContext::new(instance, None, cfg).expect("headless GPU context");
+
+        let green_tex =
+            build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[0, 200, 0, 255].repeat(16));
+        let red_tex =
+            build_synthetic_tex_v3(0, 0, 4, 4, 4, 4, -1, false, &[200, 0, 0, 255].repeat(16));
+
+        // The first object has no name, so object indices and named-layer indices differ by one.
+        // `Child` sits 32 units right of `Parent`, whose script moves it from x = 16 to x = 8
+        // once the scene runs: `Child` has to follow, from x = 48 to x = 40.
+        let scene_json = br#"{
+            "general": {
+                "orthogonalprojection": { "width": 64, "height": 64 },
+                "clearcolor": "0 0 0"
+            },
+            "objects": [
+                { "id": 1, "origin": "0 0 0" },
+                {
+                    "id": 2,
+                    "name": "Parent",
+                    "image": "models/bg.json",
+                    "origin": {
+                        "script": "export function update(value) { value.x = 8; return value; }",
+                        "value": "16 32 0"
+                    },
+                    "size": "16 16"
+                },
+                {
+                    "id": 3,
+                    "name": "Child",
+                    "parent": 2,
+                    "image": "models/fg.json",
+                    "origin": "32 0 0",
+                    "size": "16 16"
+                }
+            ]
+        }"#;
+        let pkg_bytes = build_synthetic_pkg(
+            "PKGV0002",
+            &[
+                ("scene.json", scene_json),
+                ("models/bg.json", br#"{"material":"materials/bg.json"}"#),
+                ("models/fg.json", br#"{"material":"materials/fg.json"}"#),
+                (
+                    "materials/bg.json",
+                    br#"{"passes":[{"shader":"fallback_test","textures":["bg"]}]}"#,
+                ),
+                (
+                    "materials/fg.json",
+                    br#"{"passes":[{"shader":"fallback_test","textures":["fg"]}]}"#,
+                ),
+                ("materials/bg.tex", &green_tex),
+                ("materials/fg.tex", &red_tex),
+            ],
+        );
+        let pkg = PkgArchive::from_bytes(pkg_bytes).unwrap();
+        let assets = SceneAssetSource::from_parts(Some(pkg), None, None);
+
+        let renderer = SceneRenderer::load(&gpu, &assets, wgpu::TextureFormat::Rgba8Unorm)
+            .expect("load parented scene");
+        let rgba = renderer
+            .render_to_rgba(&gpu, 64, 64, 0.0, None)
+            .expect("render offscreen RGBA");
+
+        // x = 34 is covered by `Child` only after it has moved with its parent.
+        let child = (32 * 64 + 34) * 4;
+        assert!(rgba[child] > 190, "child is not placed relative to parent");
+        assert!(rgba[child + 1] < 5);
+    }
+
+    #[test]
     fn multi_pass_effect_graph_animates_over_time_with_fbo_ping_pong() {
         let cfg = GpuContextConfig::default();
         let instance = GpuContext::create_instance(cfg);
