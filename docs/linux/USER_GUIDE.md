@@ -150,9 +150,8 @@ changes often, and an old `yt-dlp` can fail. This tab has had little testing on 
 **Stop** removes the wallpaper.
 
 - Choosing **one display** leaves the other displays as they were.
-- Choosing **All Displays** replaces every per-display choice.
-- Known limit: if **Default display** on the Displays page is set to one display, **All
-  Displays** covers only that display. See [Displays page](#displays-page).
+- Choosing **All Displays** replaces every per-display choice and covers every connected
+  display, whatever **Default display** is set to.
 
 The panel also has, depending on the wallpaper: **Wallpaper Audio** and **Volume**,
 **Alignment**, **Playback Speed**, **Playlist**, and the wallpaper's own **Properties**. Press
@@ -168,14 +167,11 @@ and Free Catalog wallpapers and removes the files for good.
 - **Per Display**: each display can have its own wallpaper.
 - **Clone**: the current wallpaper goes on every display. Your separate per-display choices are
   forgotten.
-- **Default display** is where new wallpapers go when you do not choose.
+- **Default display** is where a wallpaper goes when you do not choose, for example one you
+  download and apply at once. **All Displays** and **Clone** always cover every display.
 - **Arrange displays…** opens the GNOME display settings. Move, rotate or scale your displays
   there; frame-rust follows.
 - **Refresh** reads the display list again.
-
-Known limit: while **Default display** is set to one display, **All Displays** and **Clone** put
-the wallpaper on that display only. To cover every display, set **Default display** to **All
-Displays** first, then apply the wallpaper.
 
 Stretching one wallpaper across several displays is not supported on Linux.
 

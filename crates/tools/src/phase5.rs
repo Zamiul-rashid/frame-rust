@@ -301,6 +301,19 @@ fn saved_monitor_usable(_name: &str) -> bool {
     true
 }
 
+/// Whether the user chose all displays, so the default display must not narrow the wallpaper: the
+/// manager says so with `--all-displays`, and a run from the settings alone (`restoring`) brings
+/// back an all-displays wallpaper as it was.
+#[cfg(any(windows, target_os = "linux"))]
+fn wants_all_displays(flag_args: &[String], settings: &AppSettings, restoring: bool) -> bool {
+    has_flag(flag_args, "--all-displays")
+        || (restoring
+            && settings.monitors.contains_key("default")
+            && !settings
+                .monitors
+                .contains_key(settings.resolved_default_monitor()))
+}
+
 /// `frame-tools run-wallpaper [id-or-title-or-path] [--fps N] [--volume 0..100] [--mute] [--save] [--no-tray] [--seconds N]`
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn cmd_run_wallpaper(args: &[String]) -> Result<(), String> {
@@ -314,7 +327,15 @@ pub(crate) fn cmd_run_wallpaper(args: &[String]) -> Result<(), String> {
 
     let default_mon = settings.resolved_default_monitor().to_string();
     let explicit_mon = parse_str_flag(flag_args, "--monitor").map(str::to_string);
-    let effective_mon = explicit_mon.clone().unwrap_or_else(|| default_mon.clone());
+    let restoring = query.is_none() && explicit_mon.is_none();
+    let all_displays = wants_all_displays(flag_args, &settings, restoring);
+    let effective_mon = explicit_mon.clone().unwrap_or_else(|| {
+        if all_displays {
+            "default".to_string()
+        } else {
+            default_mon.clone()
+        }
+    });
 
     let resolved_path = match query {
         Some(q) => resolve_wallpaper_query(&q, &settings)?,
@@ -368,6 +389,7 @@ pub(crate) fn cmd_run_wallpaper(args: &[String]) -> Result<(), String> {
     let display_ov = settings.display_override_for_path(&resolved_path);
     let mut fwd = vec![resolved_path.to_string_lossy().into_owned()];
     if explicit_mon.is_none()
+        && !all_displays
         && !has_flag(flag_args, "--span")
         && settings.display_mode != "span"
         && default_mon != "default"
@@ -678,5 +700,29 @@ fn truncate_str(s: &str, max_chars: usize) -> String {
         let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_display_does_not_narrow_a_choice_of_all_displays() {
+        let mut settings = AppSettings {
+            default_monitor: "DP-1".to_string(),
+            ..AppSettings::default()
+        };
+        let flag = ["--all-displays".to_string()];
+        assert!(wants_all_displays(&flag, &settings, false));
+        // Nothing chosen: the default display decides.
+        assert!(!wants_all_displays(&[], &settings, false));
+        assert!(!wants_all_displays(&[], &settings, true));
+        settings.set_monitor_wallpaper("default", PathBuf::from("a"));
+        assert!(wants_all_displays(&[], &settings, true));
+        // A wallpaper named on the command line goes to the default display.
+        assert!(!wants_all_displays(&[], &settings, false));
+        settings.set_monitor_wallpaper("DP-1", PathBuf::from("b"));
+        assert!(!wants_all_displays(&[], &settings, true));
     }
 }

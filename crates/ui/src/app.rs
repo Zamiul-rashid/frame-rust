@@ -3335,6 +3335,10 @@ fn rotation_due(interval_mins: u32, since_choice: Duration) -> bool {
 /// when they could not be enumerated); detached ones keep their saved assignment.
 fn rotation_targets(settings: &AppSettings, connected: Option<&BTreeSet<String>>) -> Vec<String> {
     let default_mon = settings.resolved_default_monitor();
+    // The user put one wallpaper on all displays; rotating only the default one would split it.
+    if settings.monitors.keys().eq(["default"]) {
+        return vec!["default".to_string()];
+    }
     if default_mon != "default" || !settings.display_mode.eq_ignore_ascii_case("per_monitor") {
         return vec![default_mon.to_string()];
     }
@@ -3454,6 +3458,19 @@ mod tests {
             let s = settings(mode, default_monitor, &assigned);
             assert_eq!(rotation_targets(&s, None), [expected]);
         }
+    }
+
+    #[test]
+    fn rotation_keeps_an_all_displays_wallpaper_on_all_displays() {
+        for mode in ["per_monitor", "clone"] {
+            let s = settings(mode, D1, &["default"]);
+            assert_eq!(rotation_targets(&s, None), ["default"]);
+        }
+        // No choice made yet: the default display decides.
+        assert_eq!(
+            rotation_targets(&settings("per_monitor", D1, &[]), None),
+            [D1]
+        );
     }
 
     #[test]

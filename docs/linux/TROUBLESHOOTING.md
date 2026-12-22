@@ -39,7 +39,6 @@ wrote or fully trust.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| **All Displays** or **Clone** covers only one display | Known limit: **Default display** is set to one display. | On the Displays page, set **Default display** to **All Displays**, then apply again. |
 | A scene freezes or does not follow after you change the monitor layout (seen on GNOME 51) | Known problem, being fixed. | Press **Reload**, or apply the wallpaper again. |
 | The wallpaper stops updating for a few seconds when you plug in a monitor | frame-rust waits for the new window. It waits at most 5 seconds. | Wait. |
 | The normal GNOME background shows in the Activities overview | Known limit. | None. |

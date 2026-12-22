@@ -41,9 +41,6 @@ display that has its own wallpaper.
 | Ready-made package | None published yet; build the `.deb` |
 | Tested desktops | GNOME 50 mainly; GNOME 51 in a virtual machine; Hyprland basics only |
 
-While **Default display** is set to one display, **All Displays** and **Clone** cover only that
-display. This is a known limit.
-
 ## Ubuntu dependencies
 
 The Linux CI job installs these, and they are enough to build and test:

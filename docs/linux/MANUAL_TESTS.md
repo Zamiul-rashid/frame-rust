@@ -64,7 +64,7 @@ Tests that need a compositor run in a private headless GNOME Shell. See the head
 | --- | --- |
 | Different wallpaper on each display | Each keeps its own |
 | Default display = All Displays, then **All Displays** / **Clone** | Every display shows it |
-| Default display = one display, then **All Displays** / **Clone** | Only that display (known limit) |
+| Default display = one display, then **All Displays** / **Clone** | Every display shows it, also after quitting and reopening |
 | Vertical and mixed-scale displays | Full coverage, correct size |
 | Unplug and plug a display; change layout in **Arrange displays…** | Wallpapers follow, for each wallpaper type, also while paused |
 

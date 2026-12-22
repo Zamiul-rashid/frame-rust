@@ -953,9 +953,8 @@ impl WallpaperSupervisor {
             .arg(settings.target_fps.to_string())
             .arg("--volume")
             .arg(effective_volume.to_string());
-        if monitor_key != "default" {
-            cmd.arg("--monitor").arg(monitor_key);
-        } else if settings.display_mode.eq_ignore_ascii_case("span") {
+        cmd.args(display_args(monitor_key));
+        if monitor_key == "default" && settings.display_mode.eq_ignore_ascii_case("span") {
             #[cfg(windows)]
             cmd.arg("--span");
             #[cfg(target_os = "linux")]
@@ -1077,6 +1076,16 @@ fn open_worker_stderr_log() -> Option<std::fs::File> {
         .ok()
 }
 
+/// The `run-wallpaper` arguments that say which displays a worker covers. `"default"` means all of
+/// them; without saying so the worker would narrow it to the default display.
+fn display_args(monitor_key: &str) -> Vec<&str> {
+    if monitor_key == "default" {
+        vec!["--all-displays"]
+    } else {
+        vec!["--monitor", monitor_key]
+    }
+}
+
 fn read_last_worker_error_line() -> Option<String> {
     let text = std::fs::read_to_string(worker_stderr_log_path()).ok()?;
     text.lines()
@@ -1174,6 +1183,12 @@ pub fn resolve_worker_executable() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worker_for_all_displays_says_so() {
+        assert_eq!(display_args("default"), ["--all-displays"]);
+        assert_eq!(display_args("DP-2"), ["--monitor", "DP-2"]);
+    }
 
     #[test]
     fn long_error_lines_are_cut_at_a_character_boundary() {
