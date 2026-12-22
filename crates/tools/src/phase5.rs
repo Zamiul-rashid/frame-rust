@@ -371,6 +371,11 @@ pub(crate) fn cmd_run_wallpaper(args: &[String]) -> Result<(), String> {
     };
     let high_perf = has_flag(flag_args, "--high-perf") || settings.high_perf_gpu;
     frame_video::set_high_performance(high_perf);
+    // SAFETY: a worker runs one command and has started no thread yet.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        crate::linux::leave_nvidia_asleep(high_perf);
+    }
 
     if has_flag(flag_args, "--save") {
         settings.target_fps = fps;

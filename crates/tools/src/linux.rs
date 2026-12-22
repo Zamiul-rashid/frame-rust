@@ -31,6 +31,51 @@ use crate::{parse_str_flag, parse_u64_flag, resolve_video_input};
 pub(crate) const APP_UNSUPPORTED: &str = "Application wallpapers are not supported on Linux: \
      Wayland does not let one program embed another program's window.";
 
+/// The Vulkan loader variable that names driver manifests it must not load.
+const VULKAN_DRIVERS_DISABLE: &str = "VK_LOADER_DRIVERS_DISABLE";
+
+/// Keeps scene and Live2D wallpapers in low-power mode from opening the NVIDIA GPU of a hybrid
+/// laptop: enumerating Vulkan adapters loads NVIDIA's driver, which holds `/dev/nvidia0` open
+/// (and the GPU awake) although the integrated GPU renders.
+///
+/// Does nothing in high performance mode, when the variable is already set, or unless an Intel or
+/// AMD GPU drives the boot display and has a Mesa Vulkan driver.
+///
+/// # Safety
+///
+/// Changes the environment: call it while the process has only one thread.
+pub(crate) unsafe fn leave_nvidia_asleep(high_performance: bool) {
+    if high_performance
+        || std::env::var_os(VULKAN_DRIVERS_DISABLE).is_some()
+        || std::env::var_os("VK_LOADER_DRIVERS_SELECT").is_some()
+        || !integrated_gpu_is_primary(Path::new("/sys/class/drm"))
+    {
+        return;
+    }
+    let has_mesa_driver = ["intel_icd", "intel_hasvk_icd", "radeon_icd"]
+        .iter()
+        .any(|name| Path::new(&format!("/usr/share/vulkan/icd.d/{name}.json")).exists());
+    if has_mesa_driver {
+        // SAFETY: the caller guarantees that no other thread reads the environment.
+        unsafe { std::env::set_var(VULKAN_DRIVERS_DISABLE, "*nvidia*") };
+    }
+}
+
+/// Whether an Intel or AMD GPU is the boot display's GPU (`boot_vga`) under `drm`.
+fn integrated_gpu_is_primary(drm: &Path) -> bool {
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    std::fs::read_dir(drm)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("renderD"))
+        .any(|entry| {
+            let device = entry.path().join("device");
+            matches!(read(device.join("vendor")).trim(), "0x8086" | "0x1002")
+                && read(device.join("boot_vga")).trim() == "1"
+        })
+}
+
 /// Formats a desktop host error, naming the available connectors when `--monitor` is unknown.
 pub(crate) fn host_error(err: &DesktopHostError, target: Option<&str>) -> String {
     if matches!(err, DesktopHostError::NoMonitorsFound)
@@ -516,6 +561,23 @@ mod tests {
     use std::io::{BufRead, BufReader};
 
     use super::*;
+
+    #[test]
+    fn the_nvidia_gpu_is_only_left_out_when_another_gpu_drives_the_boot_display() {
+        let root = std::env::temp_dir().join(format!("frame-drm-{}", std::process::id()));
+        let gpu = |node: &str, vendor: &str, boot: &str| {
+            let device = root.join(node).join("device");
+            std::fs::create_dir_all(&device).unwrap();
+            std::fs::write(device.join("vendor"), vendor).unwrap();
+            std::fs::write(device.join("boot_vga"), boot).unwrap();
+        };
+        gpu("renderD128", "0x8086\n", "0\n");
+        gpu("renderD129", "0x10de\n", "1\n");
+        assert!(!super::integrated_gpu_is_primary(&root));
+        gpu("renderD128", "0x8086\n", "1\n");
+        assert!(super::integrated_gpu_is_primary(&root));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_saved_monitor_that_is_gone_is_not_targeted() {
