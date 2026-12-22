@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use frame_desktop_host::MonitorInfo;
 use frame_scene::{
     AppRule, AppSettings, ComboOption, LibraryScanResult, NamedPlaylist, ProjectProperty,
-    WallpaperLibraryEntry, WallpaperType, normalize_wallpaper_key,
+    WallpaperLibraryEntry, WallpaperType, is_inside_relative, normalize_wallpaper_key,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -698,6 +698,9 @@ pub fn build_library_items(
         let key = stable_wallpaper_key(&norm_key);
         let fallback_video = (entry.preview_path.is_none()
             && entry.wallpaper_type == WallpaperType::Video
+            // A single media file is its own folder; any other entry comes from `project.json`.
+            && (entry.entry_file == entry.dir
+                || is_inside_relative(entry.project.file.trim()))
             && entry.entry_file.is_file()
             && crate::protocol::is_video_preview_path(&entry.entry_file))
         .then_some(entry.entry_file.as_path());
@@ -828,6 +831,8 @@ fn imported_path_to_ui(
         let preview_path = project
             .as_ref()
             .and_then(|p| p.preview.as_deref())
+            .map(str::trim)
+            .filter(|rel| is_inside_relative(rel))
             .map(|rel| path.join(rel))
             .filter(|p| p.is_file())
             .or_else(|| {
@@ -842,6 +847,7 @@ fn imported_path_to_ui(
                 }
                 project
                     .as_ref()
+                    .filter(|p| is_inside_relative(p.file.trim()))
                     .and_then(|p| p.resolve_entry_path(path).ok())
                     .filter(|p| p.is_file() && crate::protocol::is_video_preview_path(p))
                     .or_else(|| {
@@ -1300,6 +1306,48 @@ pub fn resolve_existing_dir(raw: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_and_entry_paths_cannot_leave_the_wallpaper_folder() {
+        let root =
+            std::env::temp_dir().join(format!("frame_rust_ui_escape_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("wallpaper");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["outside.jpg", "outside.mp4"] {
+            std::fs::write(root.join(name), b"x").unwrap();
+        }
+        let absolute = |name: &str| root.join(name).to_string_lossy().into_owned();
+        for (preview, file) in [
+            ("../outside.jpg".to_string(), "../outside.mp4".to_string()),
+            (absolute("outside.jpg"), absolute("outside.mp4")),
+        ] {
+            let project = serde_json::json!({"type": "video", "preview": preview, "file": file});
+            std::fs::write(dir.join("project.json"), project.to_string()).unwrap();
+
+            let mut previews = HashMap::new();
+            let item =
+                imported_path_to_ui("wp", &dir, "wp", &mut previews, &AppSettings::default())
+                    .unwrap();
+            assert_eq!(item.preview_url, None, "{preview}");
+            assert!(previews.is_empty(), "{previews:?}");
+
+            let scan = LibraryScanResult {
+                entries: vec![
+                    WallpaperLibraryEntry::from_dir(
+                        &dir,
+                        frame_scene::WallpaperSource::CustomFolder,
+                    )
+                    .unwrap(),
+                ],
+                ..LibraryScanResult::default()
+            };
+            let (items, previews) = build_library_items(&scan, &AppSettings::default());
+            assert_eq!(items[0].preview_url, None, "{file}");
+            assert!(previews.is_empty(), "{previews:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn shows_built_in_property_keys_as_words() {

@@ -480,7 +480,8 @@ fn try_add_wallpaper_dir(
 
 /// Whether `path` names something inside the folder it is joined to, judged from the text
 /// alone so that no filesystem call is ever made for a UNC or absolute path.
-fn is_inside_relative(path: &str) -> bool {
+#[must_use]
+pub fn is_inside_relative(path: &str) -> bool {
     // `Path` on Linux does not recognize Windows drive prefixes or leading backslashes.
     let drive = matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
     !path.is_empty()
